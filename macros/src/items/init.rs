@@ -120,6 +120,67 @@ pub fn struct_(input: &DeriveInput) -> TokenStream {
     }
 }
 
+// Use the same offsets as FlatLayout::size. Only the active tail can have
+// a variable length, and its hint may be unknown or too large to represent.
+fn size_hint(ctx: &Context, input: &DeriveInput, variant: Option<usize>) -> TokenStream {
+    let name = &input.ident;
+    let (_, args, _) = input.generics.split_for_impl();
+    let target = quote!(#name #args);
+    let payload = |index: usize, fields: &Fields, pattern: Option<&Ident>| {
+        let head = match input.data {
+            Data::Struct(_) => quote!(0usize),
+            _ => quote!(<#target>::DATA_OFFSET),
+        };
+        let mut binding = quote!();
+        let result = if let Some(last) = fields.iter().next_back() {
+            let i = fields.len() - 1;
+            let member = base::member(last, i);
+            let layout = base::layout_ident(index);
+            let ty = &last.ty;
+            let tail = if pattern.is_some() {
+                binding = quote!(#member: __tail,);
+                quote!(__tail)
+            } else {
+                quote!(&self.#member)
+            };
+            quote! {
+                #head.checked_add(<#target>::#layout.offsets[#i])?
+                    .checked_add(<_ as ::flatty::Emplacer<#ty>>::size_hint(#tail)?)?
+                    .checked_next_multiple_of(<#target as ::flatty::FlatLayout>::ALIGN)
+            }
+        } else {
+            quote!(::core::option::Option::Some(#head))
+        };
+        if let Some(ident) = pattern {
+            quote!(Self::#ident { #binding .. } => #result,)
+        } else {
+            result
+        }
+    };
+    let body = if ctx.info.sized {
+        quote!(::core::option::Option::Some(::core::mem::size_of::<#target>()))
+    } else {
+        match (&input.data, variant) {
+            (Data::Struct(data), _) => payload(0, &data.fields, None),
+            (Data::Enum(data), Some(i)) => payload(i, &data.variants[i].fields, None),
+            (Data::Enum(data), None) => {
+                let arms = data
+                    .variants
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| payload(i, &v.fields, Some(&v.ident)));
+                quote!(match self { #(#arms)* })
+            }
+            _ => unreachable!(),
+        }
+    };
+    quote! {
+        fn size_hint(&self) -> ::core::option::Option<::core::primitive::usize> {
+            #body
+        }
+    }
+}
+
 pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     fn collect_fields<F: Fn(usize, &Field) -> TokenStream>(fields: &Fields, layout: TokenStream, get_item: F) -> TokenStream {
         if fields.is_empty() {
@@ -251,6 +312,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
                 }
             };
 
+            let hint = size_hint(ctx, input, Some(i));
             impls = quote! {
                 #impls
 
@@ -265,6 +327,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
                 unsafe impl #all_params ::flatty::Emplacer<#self_ident #self_args> for #var_init_ident<#args>
                 #where_clause
                 {
+                    #hint
                     unsafe fn emplace_unchecked<'__flatty_a>(
                         self,
                         __flatty_bytes: &'__flatty_a mut [::core::mem::MaybeUninit<::core::primitive::u8>],
@@ -304,6 +367,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     } else {
         quote! {}
     };
+    let hint = size_hint(ctx, input, None);
     quote! {
         #impls
 
@@ -324,6 +388,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
         unsafe impl #all_params ::flatty::Emplacer<#self_ident #self_args> for #init_ident<#init_args>
         #where_clause
         {
+            #hint
             unsafe fn emplace_unchecked<'__flatty_a>(
                 self,
                 __flatty_bytes: &'__flatty_a mut [::core::mem::MaybeUninit<::core::primitive::u8>],

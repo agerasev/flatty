@@ -217,3 +217,53 @@ fn padded_enum_initializers_work_in_both_directions_of_nesting() {
     .unwrap();
     assert!(matches!(event, Event::Flag(Bool::True)));
 }
+
+#[test]
+fn generated_size_hints_follow_the_active_layout() {
+    use flatty::Emplacer;
+
+    #[flat(sized = false)]
+    struct Record {
+        field: u32,
+        tail: FlatVec<u8, u8>,
+    }
+    #[flat(sized = false)]
+    enum Frame {
+        Idle,
+        Value { id: u16, record: Record },
+        Text(FlatString<u8>),
+    }
+    fn check<T: Flat + ?Sized>(init: impl Emplacer<T>, expected: usize) {
+        assert_eq!(init.size_hint(), Some(expected));
+        let mut bytes = Aligned::new(expected, T::ALIGN);
+        assert_eq!(init.emplace(&mut bytes).unwrap().size(), expected);
+    }
+    let record = || record::Init {
+        field: 1u32,
+        tail: flatty::flat_vec![7u8; 4],
+    };
+    check::<Padded>(
+        padded::Init {
+            first: Bool::True,
+            n: 1u16,
+            last: Bool::False,
+        },
+        6,
+    );
+    check::<Message>(message::init::Empty, size_of::<Message>());
+    check::<Record>(record(), 12);
+    check::<Frame>(frame::init::Idle, 4);
+    check::<Frame>(
+        frame::init::Value {
+            id: 2u16,
+            record: record(),
+        },
+        20,
+    );
+    check::<Frame>(frame::init::Text(flatty::string::FromStr("abcd")), 12);
+    let common = frame::Init::<u16, _, flatty::string::FromStr<&str>>::Value { id: 0, record: record() };
+    check::<Frame>(common, 20);
+
+    let unknown = frame::init::Text(flatty::emplacer::from_fn::<FlatString<u8>>(|_| Ok(())));
+    assert_eq!(<_ as Emplacer<Frame>>::size_hint(&unknown), None);
+}
