@@ -52,11 +52,19 @@ pub(crate) struct Frame<M: Flat + ?Sized> {
 impl<M: Flat + ?Sized> Frame<M> {
     /// An incomplete frame may need more input, up to the configured limit.
     pub(crate) fn parse<E>(bytes: &[u8], limit: usize) -> Result<Option<Self>, RecvError<E>> {
+        if M::MIN_SIZE > limit {
+            return Err(RecvError::FrameTooLarge { limit });
+        }
+        // A read may replace the buffer. Its alignment only matters once
+        // there is enough data for a value.
+        if bytes.len() < M::MIN_SIZE {
+            return Ok(None);
+        }
         let bytes = &bytes[..limit.min(bytes.len())];
         let value = match M::from_bytes(bytes) {
             Ok(value) => value,
             Err(e) if e.kind == ErrorKind::InsufficientSize => {
-                if bytes.len() == limit || M::MIN_SIZE > limit {
+                if bytes.len() == limit {
                     return Err(RecvError::FrameTooLarge { limit });
                 }
                 return Ok(None);

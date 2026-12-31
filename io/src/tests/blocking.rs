@@ -5,6 +5,51 @@ use ringbuf_blocking::{traits::*, BlockingHeapRb};
 use std::thread::spawn;
 
 #[test]
+fn read_before_checking_empty_buffer_alignment() {
+    #[repr(C, align(4))]
+    struct Input {
+        bytes: [u8; 4],
+        ready: bool,
+    }
+
+    impl core::ops::Deref for Input {
+        type Target = [u8];
+
+        fn deref(&self) -> &[u8] {
+            if self.ready {
+                &self.bytes
+            } else {
+                &self.bytes[1..1]
+            }
+        }
+    }
+
+    // SAFETY: Only read and skip change which slice is exposed.
+    unsafe impl crate::ReadBuffer for Input {
+        type Error = core::convert::Infallible;
+
+        fn read(&mut self) -> Result<usize, Self::Error> {
+            self.ready = true;
+            Ok(self.bytes.len())
+        }
+
+        fn skip(&mut self, count: usize) {
+            assert_eq!(count, self.bytes.len());
+            self.ready = false;
+        }
+    }
+
+    let input = || Input {
+        bytes: 42u32.to_ne_bytes(),
+        ready: false,
+    };
+    let mut rx = Receiver::<u32, _>::new(input());
+    assert_eq!(*rx.recv().unwrap(), 42);
+    let mut short = Receiver::<u32, _>::with_max_msg_len(input(), 3);
+    assert!(matches!(short.recv(), Err(RecvError::FrameTooLarge { limit: 3 })));
+}
+
+#[test]
 fn send_only_used_bytes() {
     let mut output = std::vec::Vec::new();
     let mut sender = Sender::<flatty::FlatVec<u8, u8>, _>::io(&mut output, 8);
