@@ -214,6 +214,19 @@ macro_rules! derive_int {
             fn to_i64(&self) -> Option<i64> {
                 self.to_native().to_i64()
             }
+            // The num-traits defaults would narrow to a 64-bit integer first.
+            fn to_u128(&self) -> Option<u128> {
+                self.to_native().to_u128()
+            }
+            fn to_i128(&self) -> Option<i128> {
+                self.to_native().to_i128()
+            }
+            fn to_f32(&self) -> Option<f32> {
+                self.to_native().to_f32()
+            }
+            fn to_f64(&self) -> Option<f64> {
+                self.to_native().to_f64()
+            }
         }
         impl FromPrimitive for $self {
             fn from_u64(n: u64) -> Option<Self> {
@@ -221,6 +234,15 @@ macro_rules! derive_int {
             }
             fn from_i64(n: i64) -> Option<Self> {
                 Some(Self::from_native(<$native>::from_i64(n)?))
+            }
+            fn from_u128(n: u128) -> Option<Self> {
+                <$native>::from_u128(n).map(Self::from_native)
+            }
+            fn from_i128(n: i128) -> Option<Self> {
+                <$native>::from_i128(n).map(Self::from_native)
+            }
+            fn from_f64(n: f64) -> Option<Self> {
+                <$native>::from_f64(n).map(Self::from_native)
             }
         }
 
@@ -409,16 +431,20 @@ macro_rules! derive_be_int_unsigned {
 derive_le_int_unsigned!(Int<false, 2, false>, u16);
 derive_le_int_unsigned!(Int<false, 4, false>, u32);
 derive_le_int_unsigned!(Int<false, 8, false>, u64);
+derive_le_int_unsigned!(Int<false, 16, false>, u128);
 derive_le_int_signed!(Int<false, 2, true>, i16);
 derive_le_int_signed!(Int<false, 4, true>, i32);
 derive_le_int_signed!(Int<false, 8, true>, i64);
+derive_le_int_signed!(Int<false, 16, true>, i128);
 
 derive_be_int_unsigned!(Int<true, 2, false>, u16);
 derive_be_int_unsigned!(Int<true, 4, false>, u32);
 derive_be_int_unsigned!(Int<true, 8, false>, u64);
+derive_be_int_unsigned!(Int<true, 16, false>, u128);
 derive_be_int_signed!(Int<true, 2, true>, i16);
 derive_be_int_signed!(Int<true, 4, true>, i32);
 derive_be_int_signed!(Int<true, 8, true>, i64);
+derive_be_int_signed!(Int<true, 16, true>, i128);
 
 pub mod le {
     pub type Int<const N: usize, const S: bool> = super::Int<false, N, S>;
@@ -427,10 +453,12 @@ pub mod le {
     pub type U24 = Int<3, false>;
     pub type U32 = Int<4, false>;
     pub type U64 = Int<8, false>;
+    pub type U128 = Int<16, false>;
     pub type I16 = Int<2, true>;
     pub type I24 = Int<3, true>;
     pub type I32 = Int<4, true>;
     pub type I64 = Int<8, true>;
+    pub type I128 = Int<16, true>;
 }
 
 pub mod be {
@@ -440,10 +468,12 @@ pub mod be {
     pub type U24 = Int<3, false>;
     pub type U32 = Int<4, false>;
     pub type U64 = Int<8, false>;
+    pub type U128 = Int<16, false>;
     pub type I16 = Int<2, true>;
     pub type I24 = Int<3, true>;
     pub type I32 = Int<4, true>;
     pub type I64 = Int<8, true>;
+    pub type I128 = Int<16, true>;
 }
 
 #[cfg(test)]
@@ -481,6 +511,11 @@ mod tests {
                     $block
                 }
                 {
+                    type P = le::U128;
+                    type N = u128;
+                    $block
+                }
+                {
                     type P = le::I16;
                     type N = i16;
                     $block
@@ -493,6 +528,11 @@ mod tests {
                 {
                     type P = le::I64;
                     type N = i64;
+                    $block
+                }
+                {
+                    type P = le::I128;
+                    type N = i128;
                     $block
                 }
                 {
@@ -511,6 +551,11 @@ mod tests {
                     $block
                 }
                 {
+                    type P = be::U128;
+                    type N = u128;
+                    $block
+                }
+                {
                     type P = be::I16;
                     type N = i16;
                     $block
@@ -523,6 +568,11 @@ mod tests {
                 {
                     type P = be::I64;
                     type N = i64;
+                    $block
+                }
+                {
+                    type P = be::I128;
+                    type N = i128;
                     $block
                 }
             }
@@ -555,6 +605,34 @@ mod tests {
         for_each_native!({
             assert_eq!(N::MAX, P::MAX.to_native());
         });
+    }
+
+    #[test]
+    fn full_width_conversions_preserve_high_bits() {
+        let unsigned = u128::MAX - 0x1234;
+        let little: le::U128 = unsigned.into();
+        let big: be::U128 = little.into();
+        assert_eq!(little.to_array(), unsigned.to_le_bytes());
+        assert_eq!(big.to_array(), unsigned.to_be_bytes());
+        assert_eq!(<u128 as From<_>>::from(big), unsigned);
+        assert_eq!(le::U128::from_u128(unsigned), Some(little));
+        assert_eq!(little.to_u128(), Some(unsigned));
+        assert_eq!(little.to_i128(), None);
+        assert_eq!(big.to_u64(), None);
+        assert_eq!(little.to_f64(), unsigned.to_f64());
+
+        let signed = i128::MIN + 0x1234;
+        let big: be::I128 = signed.into();
+        let little: le::I128 = big.into();
+        assert_eq!(big.to_array(), signed.to_be_bytes());
+        assert_eq!(little.to_array(), signed.to_le_bytes());
+        assert_eq!(<i128 as From<_>>::from(little), signed);
+        assert_eq!(be::I128::from_i128(signed), Some(big));
+        assert_eq!(little.to_i128(), Some(signed));
+        assert_eq!(little.to_u128(), None);
+        assert_eq!(big.to_i64(), None);
+        assert_eq!(big.to_f32(), signed.to_f32());
+        assert_eq!(le::I128::from_f64(i128::MIN as f64), Some(le::I128::MIN));
     }
 
     #[test]
