@@ -292,6 +292,44 @@ pub trait Wire: AsBytes + Unaligned + Portable {
     fn used_bytes(&self) -> &[u8] {
         &self.as_bytes()[..self.size()]
     }
+
+    /// Validate one complete message. Reject any bytes after its occupied part.
+    fn from_bytes_exact(bytes: &[u8]) -> Result<&Self, Error> {
+        let value = Self::from_bytes(bytes)?;
+        let used = value.size();
+        if used != bytes.len() {
+            return Err(Error {
+                kind: crate::error::ErrorKind::InvalidData,
+                pos: used,
+            });
+        }
+        Ok(value)
+    }
+
+    /// Borrow the first self-delimiting message and return the remaining input.
+    ///
+    /// The returned message has no spare storage overlapping the remainder.
+    /// A zero-length message is rejected so repeated parsing makes progress.
+    ///
+    /// ```
+    /// use flatty_base::traits::Wire;
+    /// let (first, rest) = <[u8; 2]>::split_prefix(&[1, 2, 3]).unwrap();
+    /// assert_eq!(first, &[1, 2]);
+    /// assert_eq!(rest, &[3]);
+    /// ```
+    fn split_prefix(bytes: &[u8]) -> Result<(&Self, &[u8]), Error> {
+        let used = Self::from_bytes(bytes)?.size();
+        if used == 0 {
+            return Err(Error {
+                kind: crate::error::ErrorKind::InvalidData,
+                pos: 0,
+            });
+        }
+        let (prefix, rest) = bytes.split_at(used);
+        // SAFETY: FlatLayout guarantees that shortening a validated value to
+        // its occupied size rounded up to alignment is valid. Wire has alignment one.
+        Ok((unsafe { Self::from_bytes_unchecked(prefix) }, rest))
+    }
 }
 
 impl<T: AsBytes + Unaligned + Portable + ?Sized> Wire for T {}

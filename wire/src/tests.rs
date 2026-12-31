@@ -53,3 +53,22 @@ fn wire_lengths_are_checked_in_both_directions() {
     buffer[..8].fill(0xff);
     assert!(FlatVec::<u8, crate::be::U64>::validate(&buffer).is_err());
 }
+
+#[test]
+fn exact_and_prefix_borrows_distinguish_capacity_from_the_next_message() {
+    use crate::{AsBytes, Wire};
+    use flatty_base::error::ErrorKind;
+    use flatty_containers::vec::FlatVec;
+
+    type Msg = FlatVec<u8, u8>;
+    let bytes = [2, 7, 9, 1, 5];
+    let (a, rest) = Msg::split_prefix(&bytes).unwrap();
+    assert_eq!(a.as_bytes(), [2, 7, 9]);
+    assert_eq!(a.capacity(), 2);
+    assert_eq!(Msg::from_bytes_exact(rest).unwrap().as_slice(), [5]);
+    let err = Msg::from_bytes_exact(&bytes).unwrap_err();
+    assert_eq!((err.kind, err.pos), (ErrorKind::InvalidData, 3));
+    assert_eq!(Msg::split_prefix(&bytes[..2]).unwrap_err().kind, ErrorKind::InsufficientSize);
+    assert_eq!(<()>::split_prefix(&bytes).unwrap_err().kind, ErrorKind::InvalidData);
+    assert!(<()>::from_bytes_exact(&[]).is_ok());
+}
