@@ -4,14 +4,14 @@ use flatty::AlignedBytes;
 use std::ops::{Deref, DerefMut, Range};
 
 pub(crate) struct Buffer {
-    data: AlignedBytes,
+    data: AlignedBytes<u8>,
     window: Range<usize>,
 }
 
 impl Buffer {
     pub(crate) fn new(capacity: usize, align: usize) -> Self {
         Self {
-            data: AlignedBytes::new(capacity, align),
+            data: AlignedBytes::zeroed(capacity, align),
             window: 0..0,
         }
     }

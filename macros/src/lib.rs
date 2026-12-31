@@ -9,7 +9,62 @@ use info::Info;
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
-use syn::{parse_macro_input, Data, DeriveInput, Ident};
+use syn::{ext::IdentExt, parse_macro_input, Attribute, Data, DeriveInput, Error, Ident};
+
+// The generated validators and pointer casts rely on the exact definition seen
+// here, including the field order and the sequence of discriminants.
+fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<()> {
+    fn check_attrs(attrs: &[Attribute]) -> syn::Result<()> {
+        for attr in attrs {
+            if let Some(name) = attr.path.get_ident() {
+                match name.unraw().to_string().as_str() {
+                    "repr" => return Err(Error::new_spanned(attr, "#[flat] sets the representation")),
+                    "cfg" | "cfg_attr" => {
+                        return Err(Error::new_spanned(attr, "conditional layout is unsupported by #[flat]"))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    check_attrs(&input.attrs)?;
+    match &input.data {
+        Data::Struct(data) => {
+            for field in &data.fields {
+                check_attrs(&field.attrs)?;
+            }
+        }
+        Data::Enum(data) => {
+            if let Some(tag) = &info.tag_type {
+                if !matches!(tag.to_string().as_str(), "u8" | "u16" | "u32") {
+                    return Err(Error::new_spanned(tag, "expected u8, u16 or u32"));
+                }
+                if info.portable && tag != "u8" {
+                    return Err(Error::new_spanned(tag, "portable enums require a u8 tag"));
+                }
+            }
+            if info.portable && info.sized && !input.generics.params.is_empty() && !items::enum_::is_c_like(input) {
+                return Err(Error::new_spanned(
+                    &input.generics,
+                    "cannot prove equal payload sizes for a generic portable enum",
+                ));
+            }
+            for variant in &data.variants {
+                check_attrs(&variant.attrs)?;
+                if let Some((_, value)) = &variant.discriminant {
+                    return Err(Error::new_spanned(value, "#[flat] requires implicit discriminants"));
+                }
+                for field in &variant.fields {
+                    check_attrs(&field.attrs)?;
+                }
+            }
+        }
+        Data::Union(_) => return Err(Error::new_spanned(input, "#[flat] does not support unions")),
+    }
+    Ok(())
+}
 
 /// Attribute macro that creates a flat type from `struct` or `enum` declaration.
 ///
@@ -32,7 +87,8 @@ use syn::{parse_macro_input, Data, DeriveInput, Ident};
 /// + `sized: bool`, optional, `true` by default. Whether structure is sized or not.
 /// + `tag_type: str`, for `enum` declaration only, optional, `"u8"` by default.
 ///   The type used for enum variant index. Possible values: `"u8"`, `"u16"`, `"u32"`.
-/// + `portable: bool`, optional, `false` by default. Whether structure should implement `Portable`.
+/// + `portable: bool`, optional, `false` by default. Requires portable fields and a byte-sized tag.
+///   Sized enums with payloads must be non-generic and use every byte in every variant.
 /// + `default: bool`, optional, `false` by default. Whether to create default constructors (see `FlatDefault`).
 #[proc_macro_attribute]
 pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -42,6 +98,9 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
         c_like_enum: None,
     };
     let input = parse_macro_input!(item as DeriveInput);
+    if let Err(error) = check_layout(&ctx.info, &input) {
+        return error.into_compile_error().into();
+    }
 
     match &input.data {
         Data::Struct(_) => {

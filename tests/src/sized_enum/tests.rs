@@ -9,7 +9,7 @@ macro_rules! generate_tests {
             fn init_a() {
                 let mut m = AlignedBytes::new(4 + 4, 4);
                 SizedEnum::new_in_place(&mut m, SizedEnum::A).unwrap();
-                assert_eq!(m[0], 0);
+                assert_eq!(unsafe { m[0].assume_init() }, 0);
             }
 
             #[test]
@@ -24,8 +24,8 @@ macro_rules! generate_tests {
                     panic!();
                 }
 
-                assert_eq!(m[0], 1);
-                assert_eq!(&m[4..7], [0x34, 0x12, 0x56]);
+                assert_eq!(unsafe { m[0].assume_init() }, 1);
+                assert_eq!(unsafe { crate::initialized(&m[4..7]) }, [0x34, 0x12, 0x56]);
             }
 
             #[test]
@@ -40,9 +40,9 @@ macro_rules! generate_tests {
                     panic!();
                 }
 
-                assert_eq!(m[0], 2);
-                assert_eq!(m[4], 0xab);
-                assert_eq!(&m[6..], [0xef, 0xcd]);
+                assert_eq!(unsafe { m[0].assume_init() }, 2);
+                assert_eq!(unsafe { m[4].assume_init() }, 0xab);
+                assert_eq!(unsafe { crate::initialized(&m[6..]) }, [0xef, 0xcd]);
             }
 
             #[test]
@@ -56,8 +56,8 @@ macro_rules! generate_tests {
                     panic!();
                 }
 
-                assert_eq!(m[0], 3);
-                assert_eq!(&m[4..], [0x78, 0x56, 0x34, 0x12]);
+                assert_eq!(unsafe { m[0].assume_init() }, 3);
+                assert_eq!(unsafe { crate::initialized(&m[4..]) }, [0x78, 0x56, 0x34, 0x12]);
             }
 
             #[test]

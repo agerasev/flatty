@@ -1,4 +1,5 @@
 use super::tests::generate_tests;
+use core::mem::MaybeUninit;
 use flatty::{
     error::{Error, ErrorKind},
     prelude::*,
@@ -22,9 +23,9 @@ enum SizedEnum {
 }
 
 unsafe impl FlatValidate for SizedEnum {
-    unsafe fn validate_unchecked(bytes: &[u8]) -> Result<(), Error> {
+    unsafe fn validate_unchecked(bytes: &[MaybeUninit<u8>]) -> Result<(), Error> {
         u8::validate_unchecked(bytes)?;
-        let tag = u8::from_bytes_unchecked(bytes);
+        let tag = u8::from_uninit_bytes_unchecked(bytes);
 
         let data_offset: usize = ceil_mul(u8::SIZE, Self::ALIGN);
         let bytes = unsafe { bytes.get_unchecked(data_offset..) };

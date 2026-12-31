@@ -11,11 +11,17 @@ fn validate_method(ctx: &Context, input: &DeriveInput) -> TokenStream {
     fn collect_fields<I: FieldIter>(fields: &I, bytes: TokenStream) -> TokenStream {
         let iter = fields.iter();
         if iter.len() == 0 {
-            return quote! { Ok(()) };
+            return quote! { ::core::result::Result::Ok(()) };
         }
         let type_list = type_list(iter);
         quote! {
-            iter::BytesIter::new_unchecked(#bytes, iter::type_list!(#type_list)).validate_all()
+            unsafe {
+                let fields = ::flatty::utils::iter::BytesIter::new_unchecked(
+                    #bytes,
+                    ::flatty::utils::iter::type_list!(#type_list),
+                );
+                ::flatty::utils::iter::ValidateIter::validate_all(fields)
+            }
         }
     }
 
@@ -25,8 +31,8 @@ fn validate_method(ctx: &Context, input: &DeriveInput) -> TokenStream {
             if !ctx.c_like_enum.unwrap() {
                 let tag_type = ctx.idents.tag.as_ref().unwrap();
                 let validate_tag = quote! {
-                    <#tag_type>::validate_unchecked(__flatty_bytes)?;
-                    <#tag_type>::from_bytes_unchecked(__flatty_bytes)
+                    <#tag_type as ::flatty::traits::FlatValidate>::validate_unchecked(__flatty_bytes)?;
+                    <#tag_type as ::flatty::traits::FlatUnsized>::from_uninit_bytes_unchecked(__flatty_bytes)
                 };
                 let variants = enum_data.variants.iter().fold(quote! {}, |accum, variant| {
                     let items = collect_fields(&variant.fields, quote! { data });
@@ -39,8 +45,8 @@ fn validate_method(ctx: &Context, input: &DeriveInput) -> TokenStream {
                 let size_check = if !ctx.info.sized {
                     quote! {
                         if data.len() < Self::DATA_MIN_SIZES[*tag as usize] {
-                            return Err(Error {
-                                kind: ErrorKind::InsufficientSize,
+                            return ::core::result::Result::Err(::flatty::error::Error {
+                                kind: ::flatty::error::ErrorKind::InsufficientSize,
                                 pos: Self::DATA_OFFSET,
                             });
                         }
@@ -50,10 +56,8 @@ fn validate_method(ctx: &Context, input: &DeriveInput) -> TokenStream {
                 };
 
                 quote! {
-                    use ::flatty::error::{Error, ErrorKind};
-
-                    let tag = { #validate_tag };
-                    let data = unsafe { __flatty_bytes.get_unchecked(Self::DATA_OFFSET..) };
+                    let tag = unsafe { #validate_tag };
+                    let data = &__flatty_bytes[Self::DATA_OFFSET..];
 
                     #size_check
 
@@ -67,9 +71,19 @@ fn validate_method(ctx: &Context, input: &DeriveInput) -> TokenStream {
         }
         Data::Union(_union_data) => unimplemented!(),
     };
+    let limit = if ctx.info.sized {
+        quote! {}
+    } else {
+        quote! {
+            let len = ::flatty::utils::floor_mul(__flatty_bytes.len(), <Self as ::flatty::traits::FlatBase>::ALIGN);
+            let __flatty_bytes = &__flatty_bytes[..len];
+        }
+    };
     quote! {
-        unsafe fn validate_unchecked(__flatty_bytes: &[u8]) -> Result<(), ::flatty::Error> {
-            use ::flatty::{traits::*, utils::iter::{prelude::*, self}};
+        unsafe fn validate_unchecked(
+            __flatty_bytes: &[::core::mem::MaybeUninit<::core::primitive::u8>],
+        ) -> ::core::result::Result<(), ::flatty::Error> {
+            #limit
             #body
         }
     }
@@ -82,11 +96,11 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     let generic_args = generic::args(&input.generics);
     let where_clause = generic::where_clause(
         input,
-        quote! { ::flatty::traits::FlatValidate + Sized },
+        quote! { ::flatty::Flat + ::core::marker::Sized },
         if ctx.info.sized {
             None
         } else {
-            Some(quote! { ::flatty::traits::FlatValidate })
+            Some(quote! { ::flatty::Flat })
         },
     );
 

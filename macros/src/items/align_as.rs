@@ -15,10 +15,12 @@ pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
         Data::Struct(data) => collect_fields(&data.fields),
         Data::Enum(data) => {
             let tag_type = ctx.info.tag_type.as_ref().unwrap();
-            data.variants.iter().fold(quote! { #tag_type, }, |accum, variant| {
-                let var_type_list = collect_fields(&variant.fields);
-                quote! { #accum #var_type_list }
-            })
+            data.variants
+                .iter()
+                .fold(quote! { ::core::primitive::#tag_type, }, |accum, variant| {
+                    let var_type_list = collect_fields(&variant.fields);
+                    quote! { #accum #var_type_list }
+                })
         }
         Data::Union(..) => unimplemented!(),
     };

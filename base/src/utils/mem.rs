@@ -2,10 +2,16 @@ use crate::{
     error::{Error, ErrorKind},
     traits::FlatBase,
 };
-use core::{ptr, ptr::NonNull};
+use core::{mem::MaybeUninit, ptr, ptr::NonNull};
+
+/// Forget the initialization guarantee of a shared slice.
+pub fn as_uninit_bytes(bytes: &[u8]) -> &[MaybeUninit<u8>] {
+    // MaybeUninit<u8> has the same layout as u8. The borrow is read-only.
+    unsafe { &*(bytes as *const [u8] as *const [MaybeUninit<u8>]) }
+}
 
 /// Check that memory size and alignment are suitable for `Self`.
-pub fn check_align_and_min_size<T: FlatBase + ?Sized>(bytes: &[u8]) -> Result<(), Error> {
+pub fn check_align_and_min_size<T: FlatBase + ?Sized>(bytes: &[MaybeUninit<u8>]) -> Result<(), Error> {
     if bytes.as_ptr().align_offset(T::ALIGN) != 0 {
         Err(Error {
             kind: ErrorKind::BadAlign,

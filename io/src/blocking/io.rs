@@ -2,7 +2,8 @@ use super::{ReadBuffer, WriteBuffer};
 use crate::IoBuffer;
 use std::io::{self, Read, Write};
 
-impl<P: Write> WriteBuffer for IoBuffer<P> {
+// SAFETY: Dereferencing only borrows the current window of the owned allocation.
+unsafe impl<P: Write> WriteBuffer for IoBuffer<P> {
     type Error = io::Error;
 
     fn alloc(&mut self) -> Result<(), Self::Error> {
@@ -40,7 +41,8 @@ impl<P: Write> WriteBuffer for IoBuffer<P> {
     }
 }
 
-impl<P: Read> ReadBuffer for IoBuffer<P> {
+// SAFETY: Dereferencing only borrows the current window of the owned allocation.
+unsafe impl<P: Read> ReadBuffer for IoBuffer<P> {
     type Error = io::Error;
 
     fn read(&mut self) -> Result<usize, Self::Error> {

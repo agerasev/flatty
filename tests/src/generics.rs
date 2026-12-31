@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use core::mem::MaybeUninit;
 use flatty::{flat, traits::FlatValidate, Flat, FlatVec};
 use std::marker::PhantomData;
 
@@ -9,7 +10,7 @@ unsafe impl<T> Send for Unused<T> {}
 unsafe impl<T> Sync for Unused<T> {}
 unsafe impl<T> Flat for Unused<T> {}
 unsafe impl<T> FlatValidate for Unused<T> {
-    unsafe fn validate_unchecked(_: &[u8]) -> Result<(), flatty::Error> {
+    unsafe fn validate_unchecked(_: &[MaybeUninit<u8>]) -> Result<(), flatty::Error> {
         Ok(())
     }
 }

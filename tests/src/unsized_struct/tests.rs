@@ -79,8 +79,9 @@ macro_rules! generate_tests {
                     )
                     .unwrap();
                 }
-                let us_a = UnsizedStruct::from_bytes(&mem_ab).unwrap();
-                let us_b = UnsizedStruct::from_bytes(&mem_ab).unwrap();
+                // Both borrows use exactly the representation just initialized.
+                let us_a = unsafe { UnsizedStruct::from_uninit_bytes(&mem_ab) }.unwrap();
+                let us_b = unsafe { UnsizedStruct::from_uninit_bytes(&mem_ab) }.unwrap();
                 let us_c = UnsizedStruct::new_in_place(
                     &mut mem_c,
                     UnsizedStructInit {

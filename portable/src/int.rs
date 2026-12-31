@@ -1,4 +1,5 @@
 use crate::{impl_traits_for_native, Portable};
+use core::mem::MaybeUninit;
 use core::{
     cmp::{Ord, Ordering, PartialOrd},
     ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Rem, RemAssign, Sub, SubAssign},
@@ -168,7 +169,7 @@ impl<const N: usize, const S: bool> From<Int<false, N, S>> for Int<true, N, S> {
 }
 
 unsafe impl<const BE: bool, const N: usize, const S: bool> FlatValidate for Int<BE, N, S> {
-    unsafe fn validate_unchecked(_: &[u8]) -> Result<(), Error> {
+    unsafe fn validate_unchecked(_: &[MaybeUninit<u8>]) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -401,9 +402,6 @@ derive_be_int_unsigned!(Int<true, 8, false>, u64);
 derive_be_int_signed!(Int<true, 2, true>, i16);
 derive_be_int_signed!(Int<true, 4, true>, i32);
 derive_be_int_signed!(Int<true, 8, true>, i64);
-
-unsafe impl Portable for u8 {}
-unsafe impl Portable for i8 {}
 
 pub mod le {
     pub type Int<const N: usize, const S: bool> = super::Int<false, N, S>;

@@ -3,7 +3,7 @@ use crate::{
     Context,
 };
 use proc_macro2::{Span, TokenStream};
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::{spanned::Spanned, Data, DeriveInput, Field, Fields, Ident, WhereClause};
 
 pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
@@ -17,18 +17,45 @@ pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     let tag_type = ctx.idents.tag.as_ref().unwrap();
     let align_as_ident = ctx.idents.align_as.as_ref().unwrap();
     let align_as_type = quote! { #align_as_ident<#generic_args> };
+    let storage = format_ident!("__flatty_storage_{}", self_ident);
 
     let send_impl = gen_unsafe_trait(input, &Ident::new("Send", Span::call_site()));
     let sync_impl = gen_unsafe_trait(input, &Ident::new("Sync", Span::call_site()));
 
     quote! {
-        #[repr(C)]
+        // The declaring module can access even private fields of the outer
+        // type. Keep the tag and raw bytes behind a separate privacy boundary.
+        #[allow(non_snake_case)]
+        mod #storage {
+            use ::core::{mem::MaybeUninit, primitive::u8};
+
+            #[repr(C)]
+            pub(super) struct Storage<Tag, Align> {
+                tag: Tag,
+                _align: [Align; 0],
+                data: [MaybeUninit<u8>],
+            }
+
+            impl<Tag: ::core::marker::Copy, Align> Storage<Tag, Align> {
+                pub(super) fn tag(&self) -> Tag {
+                    self.tag
+                }
+
+                pub(super) fn data(&self) -> &[MaybeUninit<u8>] {
+                    &self.data
+                }
+
+                pub(super) unsafe fn data_mut(&mut self) -> &mut [MaybeUninit<u8>] {
+                    &mut self.data
+                }
+            }
+        }
+
+        #[repr(transparent)]
         #vis struct #self_ident<#generic_params>
         #where_clause
         {
-            tag: #tag_type,
-            _align: [#align_as_type; 0],
-            data: [u8],
+            storage: #storage::Storage<#tag_type, #align_as_type>,
         }
 
         #send_impl
@@ -51,7 +78,7 @@ fn gen_unsafe_trait(input: &DeriveInput, trait_: &Ident) -> TokenStream {
                 let ty = &field.ty;
                 quote! {
                     #accum
-                    #ty: #trait_,
+                    #ty: ::core::marker::#trait_,
                 }
             })
     } else {
@@ -69,7 +96,7 @@ fn gen_unsafe_trait(input: &DeriveInput, trait_: &Ident) -> TokenStream {
     };
 
     quote! {
-        unsafe impl<#generic_params> #trait_ for #self_ident<#generic_args>
+        unsafe impl<#generic_params> ::core::marker::#trait_ for #self_ident<#generic_args>
         #where_clause
         {}
     }
@@ -131,6 +158,11 @@ fn gen_ref_impl(
     iter_data_type: TokenStream,
 ) -> TokenStream {
     let mut_ = if mutable { Some(quote! { mut }) } else { None };
+    let payload = if mutable {
+        quote! { self.storage.data_mut() }
+    } else {
+        quote! { self.storage.data() }
+    };
     let self_ident = &input.ident;
     let tag_type = ctx.idents.tag.as_ref().unwrap();
 
@@ -152,9 +184,9 @@ fn gen_ref_impl(
                     let type_list = type_list(var.fields.iter());
                     quote! {
                         let iter = unsafe {
-                            iter::DataIter::new_unchecked(
-                                iter::#iter_data_type::new(& #mut_ self.data),
-                                iter::type_list!(#type_list),
+                            ::flatty::utils::iter::DataIter::new_unchecked(
+                                ::flatty::utils::iter::#iter_data_type::new(#payload),
+                                ::flatty::utils::iter::type_list!(#type_list),
                             )
                         };
                     }
@@ -213,8 +245,7 @@ fn gen_ref_impl(
         #where_clause
         {
             pub fn #ref_method_name(& #mut_ self) -> #ref_ident<'_, #generic_args> {
-                use ::flatty::{traits::*, utils::iter::{prelude::*, self}};
-                match self.tag {
+                match self.storage.tag() {
                     #match_body
                 }
             }

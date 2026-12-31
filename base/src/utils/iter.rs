@@ -3,14 +3,14 @@ use crate::{
     traits::*,
     utils::{ceil_mul, max},
 };
-use core::marker::PhantomData;
+use core::{marker::PhantomData, mem::MaybeUninit};
 
 pub trait TypeIter: Clone {
     type Item: Flat + ?Sized;
     fn align(&self) -> usize;
     fn min_size(&self, pos: usize) -> usize;
 
-    fn check_align_and_min_size(&self, data: &[u8]) -> Result<(), Error> {
+    fn check_align_and_min_size(&self, data: &[MaybeUninit<u8>]) -> Result<(), Error> {
         if data.as_ptr().align_offset(self.align()) != 0 {
             Err(Error {
                 kind: ErrorKind::BadAlign,
@@ -114,17 +114,17 @@ impl<T: Flat + ?Sized> PosIter<SingleType<T>> {
 }
 
 pub trait Data<'a>: Sized + 'a {
-    fn bytes(&self) -> &'_ [u8];
+    fn bytes(&self) -> &'_ [MaybeUninit<u8>];
     type Output<T: Flat + ?Sized + 'a>: Sized;
     fn split(self, pos: usize) -> (Self, Self);
     fn value<T: Flat + ?Sized + 'a>(self) -> Self::Output<T>;
 }
 
-impl<'a> Data<'a> for &'a [u8] {
-    fn bytes(&self) -> &'_ [u8] {
+impl<'a> Data<'a> for &'a [MaybeUninit<u8>] {
+    fn bytes(&self) -> &'_ [MaybeUninit<u8>] {
         self
     }
-    type Output<T: Flat + ?Sized + 'a> = &'a [u8];
+    type Output<T: Flat + ?Sized + 'a> = &'a [MaybeUninit<u8>];
     fn split(self, pos: usize) -> (Self, Self) {
         self.split_at(pos)
     }
@@ -133,11 +133,11 @@ impl<'a> Data<'a> for &'a [u8] {
     }
 }
 
-impl<'a> Data<'a> for &'a mut [u8] {
-    fn bytes(&self) -> &'_ [u8] {
+impl<'a> Data<'a> for &'a mut [MaybeUninit<u8>] {
+    fn bytes(&self) -> &'_ [MaybeUninit<u8>] {
         self
     }
-    type Output<T: Flat + ?Sized + 'a> = &'a mut [u8];
+    type Output<T: Flat + ?Sized + 'a> = &'a mut [MaybeUninit<u8>];
     fn split(self, pos: usize) -> (Self, Self) {
         self.split_at_mut(pos)
     }
@@ -147,46 +147,14 @@ impl<'a> Data<'a> for &'a mut [u8] {
 }
 
 #[derive(Clone, Debug)]
-pub struct RefData<'a>(pub &'a [u8]);
-impl<'a> Data<'a> for RefData<'a> {
-    fn bytes(&self) -> &'_ [u8] {
-        self.0.bytes()
-    }
-    type Output<T: Flat + ?Sized + 'a> = Result<&'a T, Error>;
-    fn split(self, pos: usize) -> (Self, Self) {
-        let (a, b) = Data::split(self.0, pos);
-        (Self(a), Self(b))
-    }
-    fn value<T: Flat + ?Sized + 'a>(self) -> Self::Output<T> {
-        T::from_bytes(self.0.value::<T>())
-    }
-}
-
-#[derive(Debug)]
-pub struct MutData<'a>(pub &'a mut [u8]);
-impl<'a> Data<'a> for MutData<'a> {
-    fn bytes(&self) -> &'_ [u8] {
-        self.0.bytes()
-    }
-    type Output<T: Flat + ?Sized + 'a> = Result<&'a mut T, Error>;
-    fn split(self, pos: usize) -> (Self, Self) {
-        let (a, b) = Data::split(self.0, pos);
-        (Self(a), Self(b))
-    }
-    fn value<T: Flat + ?Sized + 'a>(self) -> Self::Output<T> {
-        T::from_mut_bytes(self.0.value::<T>())
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct UncheckedRefData<'a>(&'a [u8]);
+pub struct UncheckedRefData<'a>(&'a [MaybeUninit<u8>]);
 impl<'a> UncheckedRefData<'a> {
-    pub unsafe fn new(data: &'a [u8]) -> Self {
+    pub unsafe fn new(data: &'a [MaybeUninit<u8>]) -> Self {
         Self(data)
     }
 }
 impl<'a> Data<'a> for UncheckedRefData<'a> {
-    fn bytes(&self) -> &'_ [u8] {
+    fn bytes(&self) -> &'_ [MaybeUninit<u8>] {
         self.0.bytes()
     }
     type Output<T: Flat + ?Sized + 'a> = &'a T;
@@ -195,19 +163,19 @@ impl<'a> Data<'a> for UncheckedRefData<'a> {
         (Self(a), Self(b))
     }
     fn value<T: Flat + ?Sized + 'a>(self) -> Self::Output<T> {
-        unsafe { T::from_bytes_unchecked(self.0.value::<T>()) }
+        unsafe { T::from_uninit_bytes_unchecked(self.0.value::<T>()) }
     }
 }
 
 #[derive(Debug)]
-pub struct UncheckedMutData<'a>(&'a mut [u8]);
+pub struct UncheckedMutData<'a>(&'a mut [MaybeUninit<u8>]);
 impl<'a> UncheckedMutData<'a> {
-    pub unsafe fn new(data: &'a mut [u8]) -> Self {
+    pub unsafe fn new(data: &'a mut [MaybeUninit<u8>]) -> Self {
         Self(data)
     }
 }
 impl<'a> Data<'a> for UncheckedMutData<'a> {
-    fn bytes(&self) -> &'_ [u8] {
+    fn bytes(&self) -> &'_ [MaybeUninit<u8>] {
         self.0.bytes()
     }
     type Output<T: Flat + ?Sized + 'a> = &'a mut T;
@@ -216,7 +184,7 @@ impl<'a> Data<'a> for UncheckedMutData<'a> {
         (Self(a), Self(b))
     }
     fn value<T: Flat + ?Sized + 'a>(self) -> Self::Output<T> {
-        unsafe { T::from_mut_bytes_unchecked(self.0.value::<T>()) }
+        unsafe { T::from_mut_uninit_bytes_unchecked(self.0.value::<T>()) }
     }
 }
 
@@ -282,27 +250,30 @@ impl<'a, D: Data<'a>, T: Flat + ?Sized> DataIter<'a, D, SingleType<T>> {
     }
 }
 
-pub type BytesIter<'a, I> = DataIter<'a, &'a [u8], I>;
-pub type BytesMutIter<'a, I> = DataIter<'a, &'a mut [u8], I>;
+pub type BytesIter<'a, I> = DataIter<'a, &'a [MaybeUninit<u8>], I>;
+pub type BytesMutIter<'a, I> = DataIter<'a, &'a mut [MaybeUninit<u8>], I>;
 pub type RefIter<'a, I> = DataIter<'a, UncheckedRefData<'a>, I>;
 pub type MutIter<'a, I> = DataIter<'a, UncheckedMutData<'a>, I>;
 
 pub trait ValidateIter {
-    fn validate_all(self) -> Result<(), Error>;
+    /// # Safety
+    ///
+    /// All fields must meet the initialization requirements of `FlatValidate::validate_uninit`.
+    unsafe fn validate_all(self) -> Result<(), Error>;
 }
 impl<'a, T: Flat + Sized + 'a, I: TypeIter> ValidateIter for BytesIter<'a, TwoOrMoreTypes<T, I>>
 where
     BytesIter<'a, I>: ValidateIter,
     I::Item: 'a,
 {
-    fn validate_all(self) -> Result<(), Error> {
+    unsafe fn validate_all(self) -> Result<(), Error> {
         unsafe { T::validate_unchecked(self.clone().value()) }.map_err(|e| e.offset(self.pos()))?;
         self.next().0.validate_all()
     }
 }
 
 impl<T: Flat + ?Sized> ValidateIter for BytesIter<'_, SingleType<T>> {
-    fn validate_all(self) -> Result<(), Error> {
+    unsafe fn validate_all(self) -> Result<(), Error> {
         self.assert_last();
         unsafe { T::validate_unchecked(self.clone().value()) }.map_err(|e| e.offset(self.pos()))?;
         Ok(())
@@ -326,7 +297,7 @@ where
 }
 impl<T: Flat + ?Sized> FoldSizeIter for BytesIter<'_, SingleType<T>> {
     unsafe fn fold_size(self, size: usize) -> usize {
-        ceil_mul(size, T::ALIGN) + (*T::ptr_from_bytes(self.finalize() as *const _ as *mut _)).size()
+        ceil_mul(size, T::ALIGN) + T::from_uninit_bytes_unchecked(self.finalize()).size()
     }
 }
 
@@ -377,7 +348,7 @@ pub use {fold_min_size, fold_size, type_list};
 
 #[cfg(test)]
 mod tests {
-    use super::{type_list, PosIter};
+    use super::PosIter;
 
     #[test]
     fn pos() {

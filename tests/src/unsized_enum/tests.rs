@@ -21,7 +21,7 @@ macro_rules! generate_tests {
                     _ => panic!(),
                 }
 
-                assert_eq!(mem[0], 0);
+                assert_eq!(unsafe { mem[0].assume_init() }, 0);
             }
 
             #[test]
@@ -38,9 +38,9 @@ macro_rules! generate_tests {
                     _ => panic!(),
                 }
 
-                assert_eq!(mem[0], 1);
-                assert_eq!(mem[4], 0xab);
-                assert_eq!(&mem[6..], [0xef, 0xcd]);
+                assert_eq!(unsafe { mem[0].assume_init() }, 1);
+                assert_eq!(unsafe { mem[4].assume_init() }, 0xab);
+                assert_eq!(unsafe { crate::initialized(&mem[6..]) }, [0xef, 0xcd]);
             }
 
             #[test]
@@ -69,10 +69,13 @@ macro_rules! generate_tests {
                 }
                 assert_eq!(ue.size(), 16);
 
-                assert_eq!(mem[0], 2);
-                assert_eq!(mem[4..8], [0x78, 0x56, 0x34, 0x12]);
-                assert_eq!(&mem[8..10], [6, 0]);
-                assert_eq!(&mem[10..], [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc]);
+                assert_eq!(unsafe { mem[0].assume_init() }, 2);
+                assert_eq!(unsafe { crate::initialized(&mem[4..8]) }, [0x78, 0x56, 0x34, 0x12]);
+                assert_eq!(unsafe { crate::initialized(&mem[8..10]) }, [6, 0]);
+                assert_eq!(
+                    unsafe { crate::initialized(&mem[10..]) },
+                    [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc]
+                );
             }
 
             #[test]
@@ -80,14 +83,15 @@ macro_rules! generate_tests {
                 let mut mem = AlignedBytes::new(8, 4);
                 let ue = UnsizedEnum::default_in_place(&mut mem).unwrap();
                 assert_eq!(ue.tag(), UnsizedEnumTag::A);
-                ue.assign_in_place(UnsizedEnumInitB(0, 0)).unwrap();
+                // The known variant and its primitive fields fit this buffer.
+                unsafe { ue.assign_in_place(UnsizedEnumInitB(0, 0)) }.unwrap();
                 assert_eq!(ue.tag(), UnsizedEnumTag::B);
             }
 
             #[test]
             fn from_bytes_err() {
-                let mut mem = AlignedBytes::new(1, 2);
-                let res = UnsizedEnum::from_mut_bytes(&mut mem);
+                let mem = AlignedBytes::zeroed(1, UnsizedEnum::ALIGN);
+                let res = UnsizedEnum::from_bytes(&mem);
                 assert_eq!(
                     res.err().unwrap(),
                     Error {
@@ -99,8 +103,8 @@ macro_rules! generate_tests {
 
             #[test]
             fn validate_err() {
-                let mut mem = AlignedBytes::from_slice(&[1, 0, 0, 0, 0, 0], 4);
-                let res = UnsizedEnum::from_mut_bytes(&mut mem);
+                let mem = AlignedBytes::from_slice(&[1, 0, 0, 0, 0, 0], 4);
+                let res = UnsizedEnum::from_bytes(&mem);
                 assert_eq!(
                     res.err().unwrap(),
                     Error {
@@ -113,8 +117,8 @@ macro_rules! generate_tests {
             #[test]
             fn set_err() {
                 let mut mem = AlignedBytes::new(4, 4);
-                let ue = UnsizedEnum::default_in_place(&mut mem).unwrap();
-                let res = ue.assign_in_place(UnsizedEnumInitB(0, 0));
+                UnsizedEnum::default_in_place(&mut mem).unwrap();
+                let res = UnsizedEnum::new_in_place(&mut mem, UnsizedEnumInitB(0, 0));
                 assert_eq!(
                     res.err().unwrap(),
                     Error {
@@ -139,7 +143,7 @@ macro_rules! generate_tests {
 
             #[test]
             fn layout() {
-                let mut mem = AlignedBytes::new(4 + 4 + 2 + 6 + 3, 2);
+                let mut mem = AlignedBytes::new(4 + 4 + 2 + 6 + 3, 4);
                 let ue = UnsizedEnum::new_in_place(
                     &mut mem,
                     UnsizedEnumInitC {

@@ -1,5 +1,6 @@
 use core::{
     fmt::{self, Display, Formatter, Write},
+    mem::MaybeUninit,
     ops::{Deref, DerefMut},
     ptr,
     str::from_utf8,
@@ -7,18 +8,18 @@ use core::{
 use flatty_base::{
     emplacer::Emplacer,
     error::{Error, ErrorKind},
-    traits::{Flat, FlatBase, FlatDefault, FlatSized, FlatUnsized, FlatValidate},
+    traits::{Flat, FlatBase, FlatDefault, FlatSized, FlatUnsized, FlatValidate, Portable},
     utils::{floor_mul, mem::slice_ptr_len},
 };
 use stavec::GenericString;
 
 pub use stavec::traits::{Length, Slot};
 
-/// Growable flat vector of sized items.
+/// Growable flat UTF-8 string.
 ///
 /// It doesn't allocate memory on the heap but instead stores its contents in the same memory behind itself.
 ///
-/// Obviously, this type is DST.
+/// Its backing slice, including unused capacity, must always be initialized.
 #[repr(transparent)]
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct FlatString<L: Flat + Length = usize>(GenericString<[u8], L>);
@@ -68,16 +69,17 @@ pub struct Empty;
 pub struct FromStr<S: AsRef<str>>(pub S);
 
 unsafe impl<L: Flat + Length> Emplacer<FlatString<L>> for Empty {
-    unsafe fn emplace_unchecked(self, bytes: &mut [u8]) -> Result<&mut FlatString<L>, Error> {
+    unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatString<L>, Error> {
+        // Initialize spare storage too. Portable values can expose it as bytes.
+        bytes[L::SIZE..].fill(MaybeUninit::new(0));
         unsafe { (bytes.as_mut_ptr() as *mut L).write(L::zero()) };
-        Ok(unsafe { FlatString::from_mut_bytes_unchecked(bytes) })
+        Ok(unsafe { FlatString::from_mut_uninit_bytes_unchecked(bytes) })
     }
 }
 
 unsafe impl<L: Flat + Length, S: AsRef<str>> Emplacer<FlatString<L>> for FromStr<S> {
-    unsafe fn emplace_unchecked(self, bytes: &mut [u8]) -> Result<&mut FlatString<L>, Error> {
-        unsafe { <Empty as Emplacer<FlatString<L>>>::emplace_unchecked(Empty, bytes) }?;
-        let vec = unsafe { FlatString::<L>::from_mut_bytes_unchecked(bytes) };
+    unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatString<L>, Error> {
+        let vec = unsafe { <Empty as Emplacer<FlatString<L>>>::emplace_unchecked(Empty, bytes) }?;
         vec.push_str(self.0.as_ref()).map_err(|_| Error {
             kind: ErrorKind::InsufficientSize,
             pos: 0,
@@ -95,16 +97,19 @@ impl<L: Flat + Length> FlatDefault for FlatString<L> {
 }
 
 unsafe impl<L: Flat + Length> FlatValidate for FlatString<L> {
-    unsafe fn validate_unchecked(bytes: &[u8]) -> Result<(), Error> {
+    unsafe fn validate_unchecked(bytes: &[MaybeUninit<u8>]) -> Result<(), Error> {
         unsafe { L::validate_unchecked(bytes) }?;
-        let this = unsafe { Self::from_bytes_unchecked(bytes) };
-        if this.len() > this.capacity() {
+        let len = unsafe { L::from_uninit_bytes_unchecked(bytes) }.to_usize();
+        let data = &bytes[Self::DATA_OFFSET..];
+        let Some(len) = len.filter(|&len| len <= floor_mul(data.len(), Self::ALIGN)) else {
             return Err(Error {
                 kind: ErrorKind::InsufficientSize,
                 pos: Self::DATA_OFFSET,
             });
-        }
-        match from_utf8(unsafe { this.0.as_vec().data().as_ref().get_unchecked(..this.len()) }) {
+        };
+        // Only the occupied UTF-8 bytes need to be inspected.
+        let text = unsafe { core::slice::from_raw_parts(data.as_ptr().cast(), len) };
+        match from_utf8(text) {
             Ok(_) => Ok(()),
             Err(e) => Err(Error {
                 kind: ErrorKind::InvalidData,
@@ -115,6 +120,7 @@ unsafe impl<L: Flat + Length> FlatValidate for FlatString<L> {
 }
 
 unsafe impl<L: Flat + Length> Flat for FlatString<L> {}
+unsafe impl<L: Portable + Length> Portable for FlatString<L> {}
 
 impl<L: Flat + Length> Write for FlatString<L> {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {

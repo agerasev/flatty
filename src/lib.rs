@@ -2,8 +2,98 @@
 //!
 //! # Main traits
 //!
-//! + [`Flat`] - type that occupies a single contiguous memory area. Guaranteed to always have the same binary representation on the same platform.
-//! + [`Portable`] - flat type that has stable platform-independent binary representation and therefore it can be safely transfered between different platforms (of even different endianness).
+//! [`Flat`] values occupy contiguous memory and may have uninitialized padding.
+//! [`Portable`] values also have a fully initialized, byte-aligned representation
+//! that is independent of the platform.
+//!
+//! # Validation and byte views
+//!
+//! [`validate`](traits::FlatValidate::validate) and [`from_bytes`](traits::FlatValidate::from_bytes)
+//! accept initialized input for any flat type. A shared reference cannot overwrite
+//! the padding. Mutable access to that input and exporting a `&[u8]` require
+//! [`Portable`], since assigning a padded value can deinitialize its padding.
+//!
+//! ```
+//! use flatty::{flat, portable::le, prelude::*};
+//!
+//! #[flat(portable = true)]
+//! struct Header { kind: u8, len: le::U16 }
+//!
+//! let mut buf = [1, 7, 0];
+//! let header = Header::from_mut_bytes(&mut buf).unwrap();
+//! header.len = le::U16::from(42);
+//! assert_eq!(header.as_bytes(), &[1, 42, 0]);
+//! ```
+//!
+//! For general flat values, [`as_uninit_bytes`](traits::FlatUnsized::as_uninit_bytes)
+//! permits copying the whole representation without reading padding as integers.
+//!
+//! ```
+//! use core::mem::MaybeUninit;
+//! use flatty::{flat, prelude::*};
+//!
+//! #[flat]
+//! struct Header { kind: u8, len: u16 }
+//!
+//! let header = Header { kind: 1, len: 7 };
+//! let raw: &[MaybeUninit<u8>] = header.as_uninit_bytes();
+//! // SAFETY: this is the unchanged storage of a Header, including its padding.
+//! unsafe { Header::validate_uninit(raw) }.unwrap();
+//! ```
+//!
+//! A padded value cannot be read as initialized bytes.
+//!
+//! ```compile_fail
+//! use flatty::prelude::*;
+//! #[flatty::flat]
+//! struct Header { kind: u8, len: u16 }
+//! let _ = Header { kind: 1, len: 7 }.as_bytes();
+//! ```
+//!
+//! The reverse conversion could let a typed assignment invalidate a byte slice.
+//!
+//! ```compile_fail
+//! use flatty::prelude::*;
+//! #[flatty::flat]
+//! struct Header { kind: u8, len: u16 }
+//! let mut buf = [0u8; 4];
+//! *Header::from_mut_bytes(&mut buf).unwrap() = Header { kind: 1, len: 7 };
+//! ```
+//!
+//! In-place construction of a padded type requires potentially uninitialized storage.
+//!
+//! ```compile_fail
+//! use flatty::prelude::*;
+//! #[flatty::flat]
+//! struct Header { kind: u8, len: u16 }
+//! let mut buf = [0u8; 4];
+//! Header::new_in_place(&mut buf, Header { kind: 1, len: 7 }).unwrap();
+//! ```
+//!
+//! The same restriction applies when calling the emplacer directly.
+//!
+//! ```compile_fail
+//! use flatty::Emplacer;
+//! #[flatty::flat]
+//! struct Header { kind: u8, len: u16 }
+//! Header { kind: 1, len: 7 }.emplace_bytes(&mut [0u8; 4]).unwrap();
+//! ```
+//!
+//! Even a portable type cannot safely validate unknown initialization.
+//!
+//! ```compile_fail,E0133
+//! use core::mem::MaybeUninit;
+//! use flatty::prelude::*;
+//! u8::validate_uninit(&[MaybeUninit::uninit()]).unwrap();
+//! ```
+//!
+//! A sized portable enum must use every payload byte in every variant.
+//! A dynamically sized enum can instead initialize its unused storage.
+//!
+//! ```compile_fail
+//! #[flatty::flat(portable = true)]
+//! enum Message { Empty, Value(u8) }
+//! ```
 //!
 //! # Basic types
 //!
@@ -12,11 +102,11 @@
 //! + Unit type (`()`).
 //! + Signed and unsigned integers ([`u8`], [`i8`], [`u16`], [`i16`], [`u32`], [`i32`], [`u64`], [`i64`], [`u128`], [`i128`], [`usize`], [`isize`]).
 //! + Floating-point numbers ([`f32`], [`f64`]).
-//! + Array of some sized flat type ([`[T; N]`](`array`)` where T: `[`FlatSized`]).
+//! + Array of some sized flat type ([`[T; N]`](array)` where T: `[`FlatSized`]).
 //!
 //! ## Unsized
 //!
-//! + Flat vector ([`FlatVec<T, L = u32>`](`FlatVec`)).
+//! + Flat vector ([`FlatVec<T, L = usize>`](FlatVec)).
 //!
 //! # User-defined types
 //!
@@ -100,7 +190,6 @@ pub use portable::Portable;
 /// All traits.
 pub mod traits {
     pub use flatty_base::traits::*;
-    pub use flatty_portable::traits::*;
 }
 
 /// Now it's just an alias to [`traits`].

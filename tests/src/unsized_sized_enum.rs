@@ -24,7 +24,7 @@ fn init_a() {
         _ => panic!(),
     }
 
-    assert_eq!(mem[0], 0);
+    assert_eq!(unsafe { mem[0].assume_init() }, 0);
 }
 
 #[test]
@@ -41,9 +41,9 @@ fn init_b() {
         _ => panic!(),
     }
 
-    assert_eq!(mem[0], 1);
-    assert_eq!(mem[2], 0xab);
-    assert_eq!(&mem[4..], [0xef, 0xcd]);
+    assert_eq!(unsafe { mem[0].assume_init() }, 1);
+    assert_eq!(unsafe { mem[2].assume_init() }, 0xab);
+    assert_eq!(unsafe { crate::initialized(&mem[4..]) }, [0xef, 0xcd]);
 }
 
 #[test]
@@ -69,16 +69,16 @@ fn init_c() {
         _ => panic!(),
     }
 
-    assert_eq!(mem[0], 2);
-    assert_eq!(mem[2], 0xab);
-    assert_eq!(&mem[4..6], [0xef, 0xcd]);
-    assert_eq!(&mem[6..], [0x12, 0x34, 0x56, 0x78]);
+    assert_eq!(unsafe { mem[0].assume_init() }, 2);
+    assert_eq!(unsafe { mem[2].assume_init() }, 0xab);
+    assert_eq!(unsafe { crate::initialized(&mem[4..6]) }, [0xef, 0xcd]);
+    assert_eq!(unsafe { crate::initialized(&mem[6..]) }, [0x12, 0x34, 0x56, 0x78]);
 }
 
 #[test]
 fn from_bytes_err() {
-    let mut mem = AlignedBytes::new(1, 2);
-    let res = UnsizedSizedEnum::from_mut_bytes(&mut mem);
+    let mem = AlignedBytes::zeroed(1, 2);
+    let res = UnsizedSizedEnum::from_bytes(&mem);
     assert_eq!(res.err().unwrap().kind, ErrorKind::InsufficientSize);
 }
 

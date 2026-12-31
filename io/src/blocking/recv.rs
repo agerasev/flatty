@@ -6,7 +6,14 @@ use flatty::{error::ErrorKind, Flat};
 #[cfg(feature = "io")]
 use std::io::Read;
 
-pub trait ReadBuffer: Deref<Target = [u8]> {
+/// A buffer of initialized bytes containing incoming messages.
+///
+/// # Safety
+///
+/// During validation and until a receive guard is released, repeated
+/// `Deref` calls must expose the same slice (address, length, and contents).
+/// The guard relies on this to access the message without revalidating it.
+pub unsafe trait ReadBuffer: Deref<Target = [u8]> {
     type Error;
 
     /// Receive more bytes and put them in the buffer.

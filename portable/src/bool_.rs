@@ -1,4 +1,5 @@
 use crate::Portable;
+use core::mem::MaybeUninit;
 use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Not};
 use flatty_base::{
     error::{Error, ErrorKind},
@@ -33,8 +34,8 @@ impl From<Bool> for bool {
 }
 
 unsafe impl FlatValidate for Bool {
-    unsafe fn validate_unchecked(bytes: &[u8]) -> Result<(), Error> {
-        match bytes.get_unchecked(0) {
+    unsafe fn validate_unchecked(bytes: &[MaybeUninit<u8>]) -> Result<(), Error> {
+        match unsafe { bytes[0].assume_init() } {
             0..=1 => Ok(()),
             _ => Err(Error {
                 kind: ErrorKind::InvalidData,

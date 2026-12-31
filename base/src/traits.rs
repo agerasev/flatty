@@ -1,106 +1,229 @@
-use crate::{emplacer::Emplacer, error::Error, utils::mem::check_align_and_min_size};
+use crate::{
+    emplacer::Emplacer,
+    error::Error,
+    utils::mem::{as_uninit_bytes, check_align_and_min_size},
+};
 use core::{
-    mem::{align_of, size_of},
+    mem::{align_of, size_of, MaybeUninit},
     ptr,
 };
 
 /// Basic flat type properties.
+///
+/// # Safety
+///
+/// Alignment and minimum storage size must describe the actual layout. A value
+/// must remain valid when its backing storage is shortened to its occupied size
+/// rounded up to its alignment.
 pub unsafe trait FlatBase {
-    /// Align of the type.
     const ALIGN: usize;
-    /// Minimal size of an instance of the type.
     const MIN_SIZE: usize;
 
-    /// Size of an instance of the type.
+    /// Occupied size, excluding unused capacity.
     fn size(&self) -> usize;
 }
 
-/// Dynamically-sized flat type. Like `?Sized` but for `Flat`.
+/// Raw conversions for both sized and dynamically sized flat types.
 ///
-/// *For now has to be implemented for all [`Flat`] types because there is no mutually exclusive traits in Rust yet.*
+/// # Safety
+///
+/// Pointer conversions must preserve address and provenance, and compute the
+/// correct metadata for the storage available. The backing range includes
+/// padding and spare capacity. Shared access must not permit mutation.
 pub unsafe trait FlatUnsized: FlatBase {
-    /// Sized type that has the same alignment as `Self`.
+    /// Sized type with the same alignment as `Self`.
     type AlignAs: Sized;
 
-    unsafe fn ptr_from_bytes(bytes: *mut [u8]) -> *mut Self;
-    unsafe fn ptr_to_bytes(this: *mut Self) -> *mut [u8];
-
-    unsafe fn from_bytes_unchecked(bytes: &[u8]) -> &Self {
-        &*Self::ptr_from_bytes(bytes as *const _ as *mut _)
-    }
-    unsafe fn from_mut_bytes_unchecked(bytes: &mut [u8]) -> &mut Self {
-        &mut *Self::ptr_from_bytes(bytes)
-    }
-    fn as_bytes(&self) -> &[u8] {
-        unsafe { &*Self::ptr_to_bytes(self as *const _ as *mut _) }
-    }
+    /// Compute the target pointer from the storage address and length alone.
+    ///
     /// # Safety
     ///
-    /// Modification of returned bytes must not make `self` invalid.
-    unsafe fn as_mut_bytes(&mut self) -> &mut [u8] {
-        unsafe { &mut *Self::ptr_to_bytes(self as *mut _) }
+    /// Storage must be aligned and large enough. Its contents can be uninitialized.
+    unsafe fn ptr_from_bytes(bytes: *mut [u8]) -> *mut Self;
+
+    /// Recover the backing range without reading any of the contents.
+    ///
+    /// # Safety
+    ///
+    /// The pointer must have valid layout and metadata, as returned by
+    /// [`Self::ptr_from_bytes`]. The value may still be uninitialized.
+    unsafe fn ptr_to_bytes(this: *mut Self) -> *mut [u8];
+
+    /// # Safety
+    ///
+    /// The storage must be aligned, large enough and contain a valid `Self`.
+    unsafe fn from_uninit_bytes_unchecked(bytes: &[MaybeUninit<u8>]) -> &Self {
+        unsafe { &*Self::ptr_from_bytes(bytes as *const _ as *mut [u8]) }
     }
 
-    /// Create a new instance of `Self` initializing raw memory into default state of `Self`.
-    fn new_in_place<I: Emplacer<Self>>(bytes: &mut [u8], emplacer: I) -> Result<&mut Self, Error> {
-        emplacer.emplace(bytes)?;
-        Ok(unsafe { Self::from_mut_bytes_unchecked(bytes) })
+    /// # Safety
+    ///
+    /// The storage must be aligned, large enough and contain a valid `Self`.
+    unsafe fn from_mut_uninit_bytes_unchecked(bytes: &mut [MaybeUninit<u8>]) -> &mut Self {
+        unsafe { &mut *Self::ptr_from_bytes(bytes as *mut _ as *mut [u8]) }
     }
-    fn assign_in_place<I: Emplacer<Self>>(&mut self, emplacer: I) -> Result<&mut Self, Error> {
-        unsafe {
-            let bytes = self.as_mut_bytes();
-            emplacer.emplace_unchecked(bytes)?;
-            Ok(Self::from_mut_bytes_unchecked(bytes))
-        }
+
+    /// # Safety
+    ///
+    /// The storage must be aligned, large enough and contain a valid `Self`.
+    unsafe fn from_bytes_unchecked(bytes: &[u8]) -> &Self {
+        unsafe { Self::from_uninit_bytes_unchecked(as_uninit_bytes(bytes)) }
+    }
+
+    /// The whole backing storage, including possibly uninitialized padding.
+    fn as_uninit_bytes(&self) -> &[MaybeUninit<u8>] {
+        unsafe { &*(Self::ptr_to_bytes(self as *const _ as *mut _) as *const [MaybeUninit<u8>]) }
+    }
+
+    /// # Safety
+    ///
+    /// The caller must preserve the validity of `self`, including all required
+    /// initialized bytes, even on failure or panic.
+    unsafe fn as_mut_uninit_bytes(&mut self) -> &mut [MaybeUninit<u8>] {
+        unsafe { &mut *(Self::ptr_to_bytes(self) as *mut [MaybeUninit<u8>]) }
+    }
+
+    /// Initialize a value in storage which may be uninitialized.
+    fn new_in_place<I: Emplacer<Self>>(bytes: &mut [MaybeUninit<u8>], emplacer: I) -> Result<&mut Self, Error> {
+        emplacer.emplace(bytes)
+    }
+
+    /// Replace a value in its current backing storage.
+    ///
+    /// # Safety
+    ///
+    /// The emplacer must leave a valid `Self` even if it fails or unwinds.
+    /// For fallible initialization use [`Self::new_in_place`] on the original
+    /// storage once the previous borrow has ended.
+    unsafe fn assign_in_place<I: Emplacer<Self>>(&mut self, emplacer: I) -> Result<&mut Self, Error> {
+        unsafe { emplacer.emplace_unchecked(self.as_mut_uninit_bytes()) }
     }
 }
 
-/// Flat type runtime checking.
+/// Runtime validation for flat types.
+///
+/// # Safety
+///
+/// Implementations must reject invalid representations before forming typed
+/// references. They may inspect only the active fields, never padding or unused
+/// storage. Success must establish validity given the initialization contract
+/// of [`Self::validate_uninit`].
 pub unsafe trait FlatValidate: FlatUnsized {
-    unsafe fn validate_unchecked(bytes: &[u8]) -> Result<(), Error>;
+    /// # Safety
+    ///
+    /// Same initialization requirements as [`Self::validate_uninit`]. The input
+    /// must also meet the alignment and minimum size of this type.
+    unsafe fn validate_unchecked(bytes: &[MaybeUninit<u8>]) -> Result<(), Error>;
 
+    /// Validate a raw pointer without interpreting padding as initialized bytes.
+    ///
+    /// # Safety
+    ///
+    /// The pointer must be aligned with valid metadata. Its backing range must
+    /// be readable as a shared slice of `MaybeUninit<u8>` and satisfy the
+    /// initialization requirements of [`Self::validate_uninit`].
     unsafe fn validate_ptr(this: *const Self) -> Result<(), Error> {
-        unsafe { Self::validate_unchecked(&*Self::ptr_to_bytes(this as *mut _)) }
+        let bytes = unsafe { Self::ptr_to_bytes(this as *mut _) };
+        unsafe { Self::validate_unchecked(&*(bytes as *const [MaybeUninit<u8>])) }
     }
 
-    /// Check that memory contents of `this` is valid for `Self`.
-    fn validate(bytes: &[u8]) -> Result<(), Error> {
+    /// Check layout and values without reading padding.
+    ///
+    /// # Safety
+    ///
+    /// All bytes required by the representation must be initialized, even for
+    /// invalid values. This includes tags, lengths and the fields selected by
+    /// them, plus any spare storage required to be initialized by the type.
+    /// Initialization cannot be checked at runtime.
+    unsafe fn validate_uninit(bytes: &[MaybeUninit<u8>]) -> Result<(), Error> {
         check_align_and_min_size::<Self>(bytes)?;
         unsafe { Self::validate_unchecked(bytes) }
     }
 
-    fn from_bytes(bytes: &[u8]) -> Result<&Self, Error> {
-        Self::validate(bytes)?;
-        Ok(unsafe { Self::from_bytes_unchecked(bytes) })
+    /// Check an initialized byte slice for a valid representation.
+    fn validate(bytes: &[u8]) -> Result<(), Error> {
+        // Every input byte is initialized, irrespective of the selected layout.
+        unsafe { Self::validate_uninit(as_uninit_bytes(bytes)) }
     }
+
+    /// # Safety
+    ///
+    /// The initialization requirements of [`Self::validate_uninit`] must hold.
+    unsafe fn from_uninit_bytes(bytes: &[MaybeUninit<u8>]) -> Result<&Self, Error> {
+        unsafe { Self::validate_uninit(bytes)? };
+        Ok(unsafe { Self::from_uninit_bytes_unchecked(bytes) })
+    }
+
+    /// # Safety
+    ///
+    /// The initialization requirements of [`Self::validate_uninit`] must hold.
+    unsafe fn from_mut_uninit_bytes(bytes: &mut [MaybeUninit<u8>]) -> Result<&mut Self, Error> {
+        unsafe { Self::validate_uninit(bytes)? };
+        Ok(unsafe { Self::from_mut_uninit_bytes_unchecked(bytes) })
+    }
+
+    /// Borrow an initialized slice as a validated, read-only flat value.
+    fn from_bytes(bytes: &[u8]) -> Result<&Self, Error> {
+        unsafe { Self::from_uninit_bytes(as_uninit_bytes(bytes)) }
+    }
+}
+
+/// A contiguous value with a stable representation on a given platform.
+///
+/// # Safety
+///
+/// The value must own no external resources and have no interior mutability.
+/// It must support bytewise copying (including uninitialized padding) without
+/// any drop obligations. All supertrait contracts must hold. Prefer `#[flat]`.
+pub unsafe trait Flat: FlatBase + FlatUnsized + FlatValidate {}
+
+/// A byte-aligned flat type with a platform-independent representation.
+///
+/// # Safety
+///
+/// Every byte in the backing range returned by [`FlatUnsized::as_uninit_bytes`]
+/// must be initialized, including spare capacity. All valid values, moves and
+/// safe mutations must preserve this property. Sized values must have no
+/// implicit padding or inactive variant bytes. The alignment must be one.
+pub unsafe trait Portable: Flat {
+    /// The entire initialized representation, including any spare capacity.
+    fn as_bytes(&self) -> &[u8] {
+        unsafe { &*Self::ptr_to_bytes(self as *const _ as *mut _) }
+    }
+
+    /// # Safety
+    ///
+    /// Modifications must preserve the validity of `self`.
+    unsafe fn as_mut_bytes(&mut self) -> &mut [u8] {
+        unsafe { &mut *Self::ptr_to_bytes(self) }
+    }
+
+    /// # Safety
+    ///
+    /// The slice must contain a valid representation of `Self`.
+    unsafe fn from_mut_bytes_unchecked(bytes: &mut [u8]) -> &mut Self {
+        unsafe { &mut *Self::ptr_from_bytes(bytes) }
+    }
+
+    /// Borrow a validated value mutably without losing initialized bytes.
     fn from_mut_bytes(bytes: &mut [u8]) -> Result<&mut Self, Error> {
         Self::validate(bytes)?;
         Ok(unsafe { Self::from_mut_bytes_unchecked(bytes) })
     }
-}
 
-/// Flat type.
-///
-/// *If you want to implement this type for your custom type it's recommended to use safe `#[flat]` attribute macro instead.*
-///
-/// # Safety
-///
-/// By implementing this trait by yourself you guarantee:
-///
-/// + `Self` has stable binary representation that will not change in future.
-///   (But the representation could be differ across different platforms. If you need stronger guarantees consider using `Portable` types.)
-/// + `Self` don't own any resources outside of it.
-/// + `Self` could be trivially copied as bytes. (We cannot require `Self: `[`Copy`] because it `?Sized`.)
-/// + All methods of dependent traits have proper implementation and will not cause an UB.
-pub unsafe trait Flat: FlatBase + FlatUnsized + FlatValidate {}
+    /// Initialize a portable value in already initialized storage.
+    fn new_in_place_bytes<I: Emplacer<Self>>(bytes: &mut [u8], emplacer: I) -> Result<&mut Self, Error> {
+        emplacer.emplace_bytes(bytes)
+    }
+}
 
 /// Statically-sized flat type.
 ///
 /// # Safety
 ///
-/// `SIZE` must match `Self` size.
+/// `SIZE` must match the size of `Self`. Shared access to the entire
+/// representation must be immutable, as required by [`FlatUnsized`].
 pub unsafe trait FlatSized: FlatUnsized + Sized {
-    /// Static size of the type.
     const SIZE: usize = size_of::<Self>();
 }
 
@@ -108,7 +231,6 @@ unsafe impl<T: Flat> FlatSized for T {}
 
 unsafe impl<T: FlatSized> FlatBase for T {
     const ALIGN: usize = align_of::<Self>();
-
     const MIN_SIZE: usize = Self::SIZE;
 
     fn size(&self) -> usize {
@@ -127,22 +249,22 @@ unsafe impl<T: FlatSized> FlatUnsized for T {
     }
 }
 
-/// Flat types that can be initialized to default state.
-///
-/// # Safety
-///
-/// Methods must properly initialize memory.
+/// Flat types that can be initialized to a default state.
 pub trait FlatDefault: Flat {
     type DefaultEmplacer: Emplacer<Self>;
 
-    /// Initialize uninitialized memory into valid default state.
-    ///
-    /// This method returned `Ok` must guaratee that `this` could be safely transmuted to `Self`.
     fn default_emplacer() -> Self::DefaultEmplacer;
 
-    /// Create a new instance of `Self` initializing raw memory into default state of `Self`.
-    fn default_in_place(bytes: &mut [u8]) -> Result<&mut Self, Error> {
+    fn default_in_place(bytes: &mut [MaybeUninit<u8>]) -> Result<&mut Self, Error> {
         Self::new_in_place(bytes, Self::default_emplacer())
+    }
+
+    /// Initialize a portable default value in already initialized storage.
+    fn default_in_place_bytes(bytes: &mut [u8]) -> Result<&mut Self, Error>
+    where
+        Self: Portable,
+    {
+        Self::new_in_place_bytes(bytes, Self::default_emplacer())
     }
 }
 

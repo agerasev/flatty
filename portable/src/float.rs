@@ -1,4 +1,5 @@
 use crate::{impl_traits_for_native, Portable};
+use core::mem::MaybeUninit;
 use core::{
     cmp::{Ordering, PartialOrd},
     ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Rem, RemAssign, Sub, SubAssign},
@@ -36,7 +37,7 @@ impl<const BE: bool, const N: usize> Float<BE, N> {
 }
 
 unsafe impl<const BE: bool, const N: usize> FlatValidate for Float<BE, N> {
-    unsafe fn validate_unchecked(_: &[u8]) -> Result<(), Error> {
+    unsafe fn validate_unchecked(_: &[MaybeUninit<u8>]) -> Result<(), Error> {
         Ok(())
     }
 }

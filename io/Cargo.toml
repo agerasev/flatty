@@ -20,6 +20,5 @@ flatty = { workspace = true, default-features = false }
 futures = { version = "0.3.25", optional = true }
 
 [dev-dependencies]
-async-std = { version = "1.12.0", features = ["attributes"] }
 async-ringbuf = "0.2.0-rc.4"
 ringbuf-blocking = "0.1.0-rc.2"

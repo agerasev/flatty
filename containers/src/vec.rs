@@ -6,8 +6,8 @@ use core::{
 use flatty_base::{
     emplacer::Emplacer,
     error::{Error, ErrorKind},
-    traits::{Flat, FlatBase, FlatDefault, FlatSized, FlatUnsized, FlatValidate},
-    utils::{floor_mul, max, mem::slice_ptr_len},
+    traits::{Flat, FlatBase, FlatDefault, FlatSized, FlatUnsized, FlatValidate, Portable},
+    utils::{ceil_mul, floor_mul, max, mem::slice_ptr_len},
 };
 use stavec::GenericVec;
 
@@ -15,11 +15,6 @@ pub use stavec::traits::{Length, Slot};
 
 #[repr(transparent)]
 pub struct MaybeInvalid<T: FlatSized>(MaybeUninit<T>);
-impl<T: FlatSized> MaybeInvalid<T> {
-    fn as_ptr(&self) -> *const T {
-        self.0.as_ptr()
-    }
-}
 unsafe impl<T: FlatSized> Slot for MaybeInvalid<T> {
     type Item = T;
 
@@ -38,7 +33,9 @@ unsafe impl<T: FlatSized> Slot for MaybeInvalid<T> {
 ///
 /// It doesn't allocate memory on the heap but instead stores its contents in the same memory behind itself.
 ///
-/// Obviously, this type is DST.
+/// If `T` is portable, all slots (including unused capacity) must have
+/// initialized bytes regardless of `L`. Mutable access to spare slots permits
+/// swapping them between vectors with different length types.
 #[repr(transparent)]
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct FlatVec<T, L = usize>(GenericVec<[MaybeInvalid<T>], L>)
@@ -72,7 +69,13 @@ where
     T: Flat + Sized,
     L: Flat + Length,
 {
-    const DATA_OFFSET: usize = max(L::SIZE, T::ALIGN);
+    const DATA_OFFSET: usize = ceil_mul(L::SIZE, T::ALIGN);
+
+    fn slots(len: usize) -> usize {
+        floor_mul(len - Self::DATA_OFFSET, max(T::ALIGN, L::ALIGN))
+            .checked_div(T::SIZE)
+            .unwrap_or(0)
+    }
 }
 
 impl<T, L> DataOffset<T, L> for FlatVec<T, L>
@@ -110,16 +113,12 @@ where
     type AlignAs = FlatVecAlignAs<T, L>;
 
     unsafe fn ptr_from_bytes(bytes: *mut [u8]) -> *mut Self {
-        let meta = if T::SIZE != 0 {
-            floor_mul(slice_ptr_len(bytes) - Self::DATA_OFFSET, Self::ALIGN) / T::SIZE
-        } else {
-            0
-        };
+        let meta = Self::slots(slice_ptr_len(bytes));
         ptr::slice_from_raw_parts_mut(bytes as *mut u8, meta) as *mut Self
     }
     unsafe fn ptr_to_bytes(this: *mut Self) -> *mut [u8] {
         let len = Self::DATA_OFFSET + slice_ptr_len(this as *mut [T]) * T::SIZE;
-        ptr::slice_from_raw_parts_mut(this as *mut u8, len)
+        ptr::slice_from_raw_parts_mut(this as *mut u8, ceil_mul(len, Self::ALIGN))
     }
 }
 
@@ -132,10 +131,12 @@ where
     T: Flat + Sized,
     L: Flat + Length,
 {
-    unsafe fn emplace_unchecked(self, bytes: &mut [u8]) -> Result<&mut FlatVec<T, L>, Error> {
+    unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatVec<T, L>, Error> {
+        // Initialize spare storage too. Portable values can expose it as bytes.
+        bytes[L::SIZE..].fill(MaybeUninit::new(0));
         unsafe { (bytes.as_mut_ptr() as *mut L).write(L::zero()) };
         // Now it's safe to assume that `Self` is initialized, because vector data is `[MaybeInvalid<T>]`.
-        Ok(unsafe { FlatVec::from_mut_bytes_unchecked(bytes) })
+        Ok(unsafe { FlatVec::from_mut_uninit_bytes_unchecked(bytes) })
     }
 }
 
@@ -144,9 +145,8 @@ where
     T: Flat + Sized,
     L: Flat + Length,
 {
-    unsafe fn emplace_unchecked(self, bytes: &mut [u8]) -> Result<&mut FlatVec<T, L>, Error> {
-        unsafe { <Empty as Emplacer<FlatVec<T, L>>>::emplace_unchecked(Empty, bytes) }?;
-        let vec = unsafe { FlatVec::<T, L>::from_mut_bytes_unchecked(bytes) };
+    unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatVec<T, L>, Error> {
+        let vec = unsafe { <Empty as Emplacer<FlatVec<T, L>>>::emplace_unchecked(Empty, bytes) }?;
         if vec.capacity() < N {
             return Err(Error {
                 kind: ErrorKind::InsufficientSize,
@@ -163,9 +163,8 @@ where
     T: Flat + Sized,
     L: Flat + Length,
 {
-    unsafe fn emplace_unchecked(self, bytes: &mut [u8]) -> Result<&mut FlatVec<T, L>, Error> {
-        unsafe { <Empty as Emplacer<FlatVec<T, L>>>::emplace_unchecked(Empty, bytes) }?;
-        let vec = unsafe { FlatVec::<T, L>::from_mut_bytes_unchecked(bytes) };
+    unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatVec<T, L>, Error> {
+        let vec = unsafe { <Empty as Emplacer<FlatVec<T, L>>>::emplace_unchecked(Empty, bytes) }?;
         for x in self.0 {
             if vec.push(x).is_err() {
                 return Err(Error {
@@ -195,18 +194,21 @@ where
     T: Flat + Sized,
     L: Flat + Length,
 {
-    unsafe fn validate_unchecked(bytes: &[u8]) -> Result<(), Error> {
+    unsafe fn validate_unchecked(bytes: &[MaybeUninit<u8>]) -> Result<(), Error> {
         unsafe { L::validate_unchecked(bytes) }?;
-        // Now it's safe to assume that `Self` is initialized, because vector data is `[MaybeInvalid<T>]`.
-        let this = unsafe { Self::from_bytes_unchecked(bytes) };
-        if this.len() > this.capacity() {
+        let len = unsafe { L::from_uninit_bytes_unchecked(bytes) }.to_usize();
+        let data = &bytes[Self::DATA_OFFSET..];
+        let capacity = Self::slots(bytes.len());
+        let Some(len) = len.filter(|&len| len <= capacity) else {
             return Err(Error {
                 kind: ErrorKind::InsufficientSize,
                 pos: Self::DATA_OFFSET,
             });
-        }
-        for x in unsafe { this.data().get_unchecked(..this.len()) } {
-            unsafe { T::validate_ptr(x.as_ptr()) }?;
+        };
+        for i in 0..len {
+            let start = i * T::SIZE;
+            unsafe { T::validate_unchecked(&data[start..start + T::SIZE]) }
+                .map_err(|e| e.offset(Self::DATA_OFFSET + start))?;
         }
         Ok(())
     }
@@ -218,6 +220,8 @@ where
     L: Flat + Length,
 {
 }
+
+unsafe impl<T: Portable, L: Portable + Length> Portable for FlatVec<T, L> {}
 
 /// Creates [`FlatVec`] emplacer from given array.
 #[macro_export]

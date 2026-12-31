@@ -4,7 +4,7 @@ use crate::{
 };
 use convert_case::{Case, Casing};
 use proc_macro2::{Span, TokenStream};
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::{
     punctuated::Punctuated, spanned::Spanned, token::Comma, Data, DeriveInput, Field, Fields, GenericParam, Ident, Index,
     Visibility,
@@ -201,14 +201,17 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
         let mut items = if len > 0 {
             let type_list = type_list(fields.iter());
             quote! {
-                let iter = iter::BytesMutIter::new(__flatty_bytes, iter::type_list!(#type_list))
-                    .map_err(|e| e.offset(__flatty_offset))?;
+                let iter = ::flatty::utils::iter::BytesMutIter::new(
+                    __flatty_bytes,
+                    ::flatty::utils::iter::type_list!(#type_list),
+                ).map_err(|e| e.offset(__flatty_offset))?;
             }
         } else {
             quote! {}
         };
         for (i, f) in fields.iter().enumerate() {
             let item = get_item(i, f);
+            let ty = &f.ty;
 
             let uninit_ident = Ident::new(&format!("__b_{i}"), Span::call_site());
             let step = if i + 1 < len {
@@ -220,7 +223,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
             items = quote! {
                 #items
                 #step
-                #item.emplace_unchecked(#uninit_ident)?;
+                unsafe { <_ as ::flatty::Emplacer<#ty>>::emplace_unchecked(#item, #uninit_ident)?; }
             }
         }
         items
@@ -250,24 +253,27 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
             let tag_ident = ctx.idents.tag.as_ref().unwrap();
             let items = data.variants.iter().fold(quote! {}, |accum, var| {
                 let ident = &var.ident;
-                let get_item = |i, f| {
-                    let item = field_postfix(i, f);
-                    if f.ident.is_some() {
-                        item
-                    } else {
-                        let ident = Ident::new(&format!("b{item}"), Span::call_site());
-                        quote! { #ident }
-                    }
+                let get_item = |i: usize, _: &Field| {
+                    let name = format_ident!("__flatty_field_{}", i);
+                    quote! { #name }
                 };
                 let set_tag = quote! {
-                    #tag_ident::#ident.emplace_unchecked(__flatty_bytes)?;
+                    unsafe {
+                        <#tag_ident as ::flatty::Emplacer<#tag_ident>>::emplace_unchecked(#tag_ident::#ident, __flatty_bytes)?;
+                    }
                 };
                 let body = collect_fields(&var.fields, get_item);
                 let pat_body = var
                     .fields
                     .iter()
                     .enumerate()
-                    .map(|(i, f)| get_item(i, f))
+                    .map(|(i, f)| {
+                        let name = get_item(i, f);
+                        match &f.ident {
+                            Some(field) => quote! { #field: #name },
+                            None => name,
+                        }
+                    })
                     .fold(quote! {}, |accum, ident| quote! { #accum #ident, });
                 let pat = match var.fields {
                     Fields::Unit => quote! {},
@@ -279,7 +285,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
                     #init_ident::#ident #pat => {
                         #set_tag
                         let __flatty_offset = <#self_ident<#self_args>>::DATA_OFFSET;
-                        let __flatty_bytes = __flatty_bytes.get_unchecked_mut(__flatty_offset..);
+                        let __flatty_bytes = &mut __flatty_bytes[__flatty_offset..];
                         #body
                     }
                 }
@@ -338,7 +344,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
                 #impls
 
                 #[allow(non_camel_case_types)]
-                impl<#args> From<#var_init_ident<#args>> for #init_ident<#init_args> {
+                impl<#args> ::core::convert::From<#var_init_ident<#args>> for #init_ident<#init_args> {
                     fn from(this: #var_init_ident<#args>) -> Self {
                         Self::#var_ident #body
                     }
@@ -350,9 +356,14 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
                 {
                     unsafe fn emplace_unchecked<'__flatty_a>(
                         self,
-                        __flatty_bytes: &'__flatty_a mut [u8],
-                    ) -> Result<&'__flatty_a mut #self_ident<#self_args>, ::flatty::Error> {
-                        <#init_ident<#init_args> as ::flatty::Emplacer<#self_ident<#self_args>>>::emplace_unchecked(self.into(), __flatty_bytes)
+                        __flatty_bytes: &'__flatty_a mut [::core::mem::MaybeUninit<::core::primitive::u8>],
+                    ) -> ::core::result::Result<&'__flatty_a mut #self_ident<#self_args>, ::flatty::Error> {
+                        unsafe {
+                            <#init_ident<#init_args> as ::flatty::Emplacer<#self_ident<#self_args>>>::emplace_unchecked(
+                                ::core::convert::Into::into(self),
+                                __flatty_bytes,
+                            )
+                        }
                     }
                 }
             }
@@ -361,6 +372,13 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
 
     let init_args = make_args(init_params.iter().flatten());
     let all_params = extend_params(self_params, init_params.iter().flatten());
+    // A unit variant or a short payload may leave any amount of unused space.
+    // Portable exposes the complete storage as initialized bytes.
+    let initialize_storage = if ctx.info.portable && matches!(input.data, Data::Enum(_)) {
+        quote! { __flatty_bytes.fill(::core::mem::MaybeUninit::new(0)); }
+    } else {
+        quote! {}
+    };
     quote! {
         #impls
 
@@ -370,11 +388,18 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
         {
             unsafe fn emplace_unchecked<'__flatty_a>(
                 self,
-                __flatty_bytes: &'__flatty_a mut [u8],
-            ) -> Result<&'__flatty_a mut #self_ident<#self_args>, ::flatty::Error> {
-                use ::flatty::{traits::*, utils::iter::{prelude::*, self}};
+                __flatty_bytes: &'__flatty_a mut [::core::mem::MaybeUninit<::core::primitive::u8>],
+            ) -> ::core::result::Result<&'__flatty_a mut #self_ident<#self_args>, ::flatty::Error> {
+                let len = ::flatty::utils::floor_mul(
+                    __flatty_bytes.len(),
+                    <#self_ident<#self_args> as ::flatty::traits::FlatBase>::ALIGN,
+                );
+                let __flatty_bytes = &mut __flatty_bytes[..len];
+                #initialize_storage
                 #body
-                Ok(unsafe { #self_ident::<#self_args>::from_mut_bytes_unchecked(__flatty_bytes) } )
+                ::core::result::Result::Ok(unsafe {
+                    <#self_ident<#self_args> as ::flatty::traits::FlatUnsized>::from_mut_uninit_bytes_unchecked(__flatty_bytes)
+                })
             }
         }
     }

@@ -29,7 +29,24 @@ Also the crate can be used without `std` and even `alloc`.
 
 ### Conversion
 
-Binary representation can be obtained from instances of flat type using `as_bytes` (and unsafe `as_mut_bytes`). Also bytes can be converted to flat types, see [in-place initialization](#in-place-initialization) and [validation](#validation).
+A `Flat` value can contain uninitialized padding, including bytes left unused by an enum variant. Its `as_uninit_bytes()` method returns `&[MaybeUninit<u8>]`, which lets you copy the representation without reading those bytes.
+
+A `Portable` value has a fully initialized representation. It supports `as_bytes()`, `from_mut_bytes()` and `new_in_place_bytes()`. Its unsafe `as_mut_bytes()` method requires the caller to preserve the value's validity. For dynamically sized types the byte view includes spare capacity. Use `&value.as_bytes()[..value.size()]` to send just the occupied part.
+
+```rust
+use flatty::{flat, portable::le, prelude::*};
+
+#[flat(portable = true)]
+struct Header {
+    kind: u8,
+    len: le::U16,
+}
+
+let mut buf = [1, 7, 0];
+let header = Header::from_mut_bytes(&mut buf).unwrap();
+header.len = le::U16::from(42);
+assert_eq!(header.as_bytes(), &[1, 42, 0]);
+```
 
 ### [DST](https://doc.rust-lang.org/reference/dynamically-sized-types.html)
 
@@ -41,17 +58,34 @@ Sized types can be instantiated as usual Rust type. But in case of DST Rust cann
 
 To do this we can use so-called emplacer - something that can initialize object onto given memory. For sized types its instance is also emplacer.
 
-Emplacer could be applied to raw bytes using `new_in_place` or replace existing struct contents using `assign_in_place`. Also some types has default emplacer and could be initialized in default state by `default_in_place`.
+Use `new_in_place` or `default_in_place` with `&mut [MaybeUninit<u8>]`. With the `alloc` feature, `AlignedBytes::new(size, align)` provides such storage. Use `AlignedBytes::zeroed` or `AlignedBytes::from_slice` when you need an initialized buffer instead.
+
+For a portable target, call `emplacer.emplace_bytes(&mut buf)` directly on initialized bytes. To write a custom initializer in safe Rust, use `emplacer::from_fn`. It zeroes the target's storage, calls your writer and validates the result. If the writer fails, the buffer remains initialized but its contents may have changed.
+
+```rust
+use flatty::{emplacer::from_fn, portable::Bool, Emplacer};
+
+let mut buf = [0u8; 1];
+let init = from_fn::<Bool>(|bytes| {
+    bytes[0] = 1;
+    Ok(())
+});
+assert_eq!(*init.emplace_bytes(&mut buf).unwrap(), Bool::True);
+```
+
+For fallible replacement, end the existing borrow and call `new_in_place` again on the original storage. Calling `assign_in_place` on a live value is unsafe because a failing emplacer may leave a partially written value. The caller must guarantee validity even on error or panic.
 
 ### Validation
 
-Not any combination of bytes are valid representation of flat type. For example, `Bool` has only two valid states: `0` and `1`, or `FlatVec` length must not be greater than its capacity. `validate` can be used to check that data is valid for specific flat type, or `from_bytes`/`from_mut_bytes` also perform such check.
+`validate(&[u8])` and `from_bytes(&[u8])` are safe for all flat types. They check alignment, size and validity, including enum tags, booleans and container lengths. The latter returns a shared reference. Only portable types can also borrow initialized input mutably. Assigning a padded struct through a mutable reference can deinitialize bytes even in a zero-filled buffer.
 
-When you trust your data, then you can omit validation using unsafe `from_bytes_unchecked`/`from_mut_bytes_unchecked`, but this will cause an UB if data is invalid. 
+The same validator accepts `&[MaybeUninit<u8>]` through unsafe `validate_uninit`. The caller must know that the fields selected by the representation are initialized, including the tag and lengths themselves. Padding may remain uninitialized. Any storage required by the type must be initialized, including all spare capacity of portable types. This also applies to `from_uninit_bytes` and `from_mut_uninit_bytes`. The `_unchecked` casts additionally require correct layout and valid contents.
 
 ### Portability
 
-Flat type guarantee that it has the same binary representation on the platforms with same byte order, alignment and address width. If you need stronger guarantees you may use `Portable` types - they have the same binary representation on *any* platform and always aligned to byte. To make own flat type portable use `#[flat(portable = true)]`. Also this can be used to created packed flat types without alignment issues. 
+Use `#[flat(portable = true)]` with byte-aligned portable fields such as `u8`, `portable::Bool` and `portable::le::U32`. The representation is independent of byte order, alignment and address width. Portable enums require a `u8` tag. For a sized enum with payloads, the macro checks that every variant fills the entire representation and rejects generic payload enums where it cannot prove this. Use `#[flat(sized = false, portable = true)]` for variable payload sizes.
+
+Use a `#[flat]` tuple struct for ordered fields. Native Rust tuples do not guarantee field order.
 
 ## Examples
 

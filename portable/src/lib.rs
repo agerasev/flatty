@@ -2,21 +2,11 @@
 
 mod bool_;
 mod float;
-mod impl_;
 mod int;
 #[cfg(test)]
 mod tests;
 
-use flatty_base::traits::Flat;
-
-/// Type that can be safely transfered between different machines.
-///
-/// # Safety
-///
-/// Implementing this trait must guarantee that `Self` has the same binary representation on any target platform this crate could be built for.
-pub unsafe trait Portable: Flat {}
-
-unsafe impl Portable for () {}
+pub use flatty_base::traits::Portable;
 
 pub use bool_::Bool;
 pub use float::Float;

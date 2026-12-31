@@ -1,5 +1,6 @@
 use super::tests::generate_tests;
 use core::mem::align_of;
+use core::mem::MaybeUninit;
 use flatty::{
     emplacer::{Emplacer, NeverEmplacer},
     error::{Error, ErrorKind},
@@ -17,7 +18,7 @@ use flatty::{
 struct UnsizedEnum {
     tag: UnsizedEnumTag,
     _align: [UnsizedEnumAlignAs; 0],
-    data: [u8],
+    data: [MaybeUninit<u8>],
 }
 
 #[repr(u8)]
@@ -30,9 +31,9 @@ enum UnsizedEnumTag {
 }
 
 unsafe impl FlatValidate for UnsizedEnumTag {
-    unsafe fn validate_unchecked(__bytes: &[u8]) -> Result<(), Error> {
+    unsafe fn validate_unchecked(__bytes: &[MaybeUninit<u8>]) -> Result<(), Error> {
         u8::validate_unchecked(__bytes)?;
-        let tag = u8::from_bytes_unchecked(__bytes);
+        let tag = u8::from_uninit_bytes_unchecked(__bytes);
         if *tag < 3 {
             Ok(())
         } else {
@@ -110,7 +111,7 @@ impl<CA, CB> From<UnsizedEnumInitC<CA, CB>> for UnsizedEnumInit<NeverEmplacer, N
 }
 
 unsafe impl Emplacer<UnsizedEnum> for UnsizedEnumInitA {
-    unsafe fn emplace_unchecked(self, __bytes: &mut [u8]) -> Result<&mut UnsizedEnum, Error> {
+    unsafe fn emplace_unchecked(self, __bytes: &mut [MaybeUninit<u8>]) -> Result<&mut UnsizedEnum, Error> {
         UnsizedEnumInit::from(self).emplace_unchecked(__bytes)
     }
 }
@@ -120,7 +121,7 @@ where
     B0: Emplacer<u8>,
     B1: Emplacer<u16>,
 {
-    unsafe fn emplace_unchecked(self, __bytes: &mut [u8]) -> Result<&mut UnsizedEnum, Error> {
+    unsafe fn emplace_unchecked(self, __bytes: &mut [MaybeUninit<u8>]) -> Result<&mut UnsizedEnum, Error> {
         UnsizedEnumInit::from(self).emplace_unchecked(__bytes)
     }
 }
@@ -130,7 +131,7 @@ where
     CA: Emplacer<u32>,
     CB: Emplacer<FlatVec<u8, u16>>,
 {
-    unsafe fn emplace_unchecked(self, __bytes: &mut [u8]) -> Result<&mut UnsizedEnum, Error> {
+    unsafe fn emplace_unchecked(self, __bytes: &mut [MaybeUninit<u8>]) -> Result<&mut UnsizedEnum, Error> {
         UnsizedEnumInit::from(self).emplace_unchecked(__bytes)
     }
 }
@@ -152,7 +153,7 @@ where
     CA: Emplacer<u32>,
     CB: Emplacer<FlatVec<u8, u16>>,
 {
-    unsafe fn emplace_unchecked(self, __bytes: &mut [u8]) -> Result<&mut UnsizedEnum, Error> {
+    unsafe fn emplace_unchecked(self, __bytes: &mut [MaybeUninit<u8>]) -> Result<&mut UnsizedEnum, Error> {
         self.tag().emplace_unchecked(__bytes)?;
         match self {
             Self::A => (),
@@ -179,7 +180,7 @@ where
                 bytes.emplace_unchecked(__u_bytes)?;
             }
         }
-        Ok(unsafe { UnsizedEnum::from_mut_bytes_unchecked(__bytes) })
+        Ok(unsafe { UnsizedEnum::from_mut_uninit_bytes_unchecked(__bytes) })
     }
 }
 
@@ -285,9 +286,9 @@ unsafe impl FlatUnsized for UnsizedEnum {
 }
 
 unsafe impl FlatValidate for UnsizedEnum {
-    unsafe fn validate_unchecked(__bytes: &[u8]) -> Result<(), Error> {
+    unsafe fn validate_unchecked(__bytes: &[MaybeUninit<u8>]) -> Result<(), Error> {
         UnsizedEnumTag::validate_unchecked(__bytes)?;
-        let tag = UnsizedEnumTag::from_bytes_unchecked(__bytes);
+        let tag = UnsizedEnumTag::from_uninit_bytes_unchecked(__bytes);
         let __bytes = unsafe { __bytes.get_unchecked(Self::DATA_OFFSET..) };
         if __bytes.len() < Self::DATA_MIN_SIZES[*tag as usize] {
             return Err(Error {

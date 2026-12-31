@@ -8,14 +8,14 @@ pub fn validate_code(ctx: &Context, input: &DeriveInput, bytes_ident: &TokenStre
         let tag_type = ctx.info.tag_type.as_ref().unwrap();
         let var_count = Index::from(data.variants.len());
         quote! {
-            use ::flatty::{traits::*, error::{Error, ErrorKind}};
-            <#tag_type>::validate_unchecked(#bytes_ident)?;
-            let tag = <#tag_type>::from_bytes_unchecked(#bytes_ident);
-            if *tag < #var_count {
-                Ok(())
+            let tag = unsafe {
+                <::core::primitive::#tag_type as ::flatty::traits::FlatUnsized>::from_uninit_bytes_unchecked(#bytes_ident)
+            };
+            if (*tag as ::core::primitive::u64) < #var_count {
+                ::core::result::Result::Ok(())
             } else {
-                Err(Error {
-                    kind: ErrorKind::InvalidEnumTag,
+                ::core::result::Result::Err(::flatty::error::Error {
+                    kind: ::flatty::error::ErrorKind::InvalidEnumTag,
                     pos: 0,
                 })
             }
@@ -48,7 +48,9 @@ pub fn struct_(ctx: &Context, input: &DeriveInput, local: bool) -> TokenStream {
             }
 
             unsafe impl ::flatty::traits::FlatValidate for #tag {
-                unsafe fn validate_unchecked(#bytes_ident: &[u8]) -> Result<(), ::flatty::Error> {
+                unsafe fn validate_unchecked(
+                    #bytes_ident: &[::core::mem::MaybeUninit<::core::primitive::u8>],
+                ) -> ::core::result::Result<(), ::flatty::Error> {
                     #code
                 }
             }
@@ -76,7 +78,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
             #where_clause
             {
                 pub fn tag(&self) -> #tag_type {
-                    self.tag
+                    self.storage.tag()
                 }
             }
         }

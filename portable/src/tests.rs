@@ -6,7 +6,7 @@ use flatty_containers::vec::FlatVec;
 #[test]
 fn vec() {
     let mut bytes = [0u8; 2 + 3 * 4];
-    let flat_vec = FlatVec::<le::I32, le::U16>::default_in_place(&mut bytes).unwrap();
+    let flat_vec = FlatVec::<le::I32, le::U16>::default_in_place_bytes(&mut bytes).unwrap();
 
     flat_vec.push(le::I32::from(0)).unwrap();
     flat_vec.push(le::I32::from(1)).unwrap();

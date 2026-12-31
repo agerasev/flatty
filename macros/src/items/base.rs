@@ -35,26 +35,31 @@ pub fn min_size_const(_ctx: &Context, input: &DeriveInput) -> TokenStream {
                     quote! { ::flatty::utils::min(#accum, #var_min_size) }
                 }
             });
-            quote! {
-                ::flatty::utils::ceil_mul(Self::DATA_OFFSET + #contents, <Self as ::flatty::traits::FlatBase>::ALIGN)
-            }
+            quote! { Self::DATA_OFFSET + #contents }
         }
         Data::Union(..) => unimplemented!(),
     };
 
-    quote! { const MIN_SIZE: usize = #value; }
+    quote! {
+        const MIN_SIZE: usize = ::flatty::utils::ceil_mul(#value, <Self as ::flatty::traits::FlatBase>::ALIGN);
+    }
 }
 
 fn size_method(ctx: &Context, input: &DeriveInput) -> TokenStream {
     let value = match &input.data {
         Data::Struct(struct_data) => {
-            let last = struct_data.fields.iter().enumerate().last().map(|(i, f)| match &f.ident {
-                Some(ident) => ident.to_token_stream(),
-                None => Index::from(i).to_token_stream(),
-            });
+            let last = struct_data
+                .fields
+                .iter()
+                .enumerate()
+                .next_back()
+                .map(|(i, f)| match &f.ident {
+                    Some(ident) => ident.to_token_stream(),
+                    None => Index::from(i).to_token_stream(),
+                });
             match last {
                 Some(last) => {
-                    quote! { Self::LAST_FIELD_OFFSET + self.#last.size() }
+                    quote! { Self::LAST_FIELD_OFFSET + ::flatty::traits::FlatBase::size(&self.#last) }
                 }
                 None => quote! { 0 },
             }
@@ -65,7 +70,15 @@ fn size_method(ctx: &Context, input: &DeriveInput) -> TokenStream {
                 let var_name = &variant.ident;
                 let value = if !variant.fields.is_empty() {
                     let type_list = type_list(variant.fields.iter());
-                    quote! { unsafe { iter::BytesIter::new_unchecked(&self.data, iter::type_list!(#type_list)).fold_size(0) } }
+                    quote! {
+                        unsafe {
+                            let fields = ::flatty::utils::iter::BytesIter::new_unchecked(
+                                self.storage.data(),
+                                ::flatty::utils::iter::type_list!(#type_list),
+                            );
+                            ::flatty::utils::iter::FoldSizeIter::fold_size(fields, 0)
+                        }
+                    }
                 } else {
                     quote! { 0 }
                 };
@@ -75,11 +88,8 @@ fn size_method(ctx: &Context, input: &DeriveInput) -> TokenStream {
                 }
             });
             quote! {
-                {
-                    use ::flatty::utils::iter::{prelude::*, self};
-                    Self::DATA_OFFSET + match self.tag {
-                        #variants
-                    }
+                Self::DATA_OFFSET + match self.storage.tag() {
+                    #variants
                 }
             }
         }
@@ -87,8 +97,7 @@ fn size_method(ctx: &Context, input: &DeriveInput) -> TokenStream {
     };
     quote! {
         fn size(&self) -> usize {
-            use ::flatty::{traits::*, utils::ceil_mul};
-            ceil_mul(#value, Self::ALIGN)
+            ::flatty::utils::ceil_mul(#value, <Self as ::flatty::traits::FlatBase>::ALIGN)
         }
     }
 }
@@ -109,7 +118,7 @@ pub fn self_impl(ctx: &Context, input: &DeriveInput) -> TokenStream {
             items = quote! {
                 #items
                 const DATA_OFFSET: usize = ::flatty::utils::ceil_mul(
-                    <#tag_type as ::flatty::traits::FlatSized>::SIZE,
+                    <::core::primitive::#tag_type as ::flatty::traits::FlatSized>::SIZE,
                     <Self as ::flatty::traits::FlatBase>::ALIGN,
                 );
             };
@@ -131,7 +140,7 @@ pub fn self_impl(ctx: &Context, input: &DeriveInput) -> TokenStream {
                 let value = if data.fields.len() > 1 {
                     let len = data.fields.len();
                     let type_list = type_list(data.fields.iter().take(len - 1));
-                    let last_ty = &data.fields.iter().last().unwrap().ty;
+                    let last_ty = &data.fields.iter().next_back().unwrap().ty;
                     quote! {
                         ::flatty::utils::ceil_mul(
                             ::flatty::utils::iter::fold_size!(0; #type_list),
@@ -168,7 +177,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     let generic_args = generic::args(&input.generics);
     let where_clause = generic::where_clause(
         input,
-        quote! { ::flatty::traits::FlatBase + Sized },
+        quote! { ::flatty::traits::FlatBase + ::core::marker::Sized },
         if ctx.info.sized {
             None
         } else {

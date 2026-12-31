@@ -9,7 +9,8 @@ use std::{
     task::{Context, Poll},
 };
 
-impl<P: AsyncWrite + Unpin> AsyncWriteBuffer for IoBuffer<P> {
+// SAFETY: Dereferencing only borrows the current window of the owned allocation.
+unsafe impl<P: AsyncWrite + Unpin> AsyncWriteBuffer for IoBuffer<P> {
     type Error = io::Error;
 
     fn poll_alloc(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
@@ -20,7 +21,10 @@ impl<P: AsyncWrite + Unpin> AsyncWriteBuffer for IoBuffer<P> {
         Poll::Ready(Ok(()))
     }
 
-    type WriteAll<'a> = WriteAll<'a, P> where P: 'a;
+    type WriteAll<'a>
+        = WriteAll<'a, P>
+    where
+        P: 'a;
 
     fn write_all(&mut self, count: usize) -> Self::WriteAll<'_> {
         WriteAll {
@@ -71,7 +75,8 @@ impl<'a, P: AsyncWrite + Unpin + 'a> Future for WriteAll<'a, P> {
     }
 }
 
-impl<P: AsyncRead + Unpin> AsyncReadBuffer for IoBuffer<P> {
+// SAFETY: Dereferencing only borrows the current window of the owned allocation.
+unsafe impl<P: AsyncRead + Unpin> AsyncReadBuffer for IoBuffer<P> {
     type Error = io::Error;
 
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<usize, io::Error>> {
