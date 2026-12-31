@@ -14,7 +14,7 @@
 //! #[wire(name = "Packet")]
 //! enum Command { Stop, Start(Reading) }
 //!
-//! fn encode<T: WireRepr>(value: T) -> T::Repr { value.into() }
+//! fn encode<T: WireRepr>(value: T) -> T::Repr { value.into_wire() }
 //! let packet = encode(Command::Start(Reading { id: 0x1234, active: true }));
 //! assert_eq!(packet.used_bytes(), [1, 0x34, 0x12, 1]);
 //! let packet = Packet::from_bytes_exact(&[0, 0, 0, 0]).unwrap();
@@ -35,16 +35,29 @@
 //!
 //! # Field types
 //!
-//! * Directly named fixed-width integers and floats use little endian.
-//!   The single-byte integers stay unchanged and `bool` becomes [`flatty::wire::Bool`].
-//! * Arrays convert each element recursively.
-//! * Other fields use [`WireRepr::Repr`], which must be `Copy` for generated
-//!   companions. This includes nested messages and generic fields. Sized
-//!   [`Wire`] values already represent themselves, including explicitly
-//!   big-endian fields.
+//! Each field must implement [`WireRepr`] with a `Copy` representation.
+//! The field itself can be non-`Copy`. The same rules apply to aliases,
+//! generic arguments and nested messages.
 //!
-//! Primitive field mapping is syntactic. In aliases and generic arguments,
-//! use a wire type such as [`flatty::wire::le::U32`] or a derived newtype.
+//! * Fixed-width integers and floats use little endian. Single-byte integers
+//!   stay unchanged and `bool` becomes [`flatty::wire::Bool`].
+//! * Explicit wire numbers and booleans keep their representation, including
+//!   any big-endian byte order.
+//! * Arrays convert each element recursively.
+//!
+//! ```
+//! use flatty::Wire;
+//! use flatty_repr::WireRepr;
+//!
+//! type Samples = [u16; 2];
+//! #[derive(WireRepr)]
+//! struct Packet<T>(T);
+//!
+//! let wire = Packet::<Samples>([1, 0x2345]).into_wire();
+//! assert_eq!(wire.used_bytes(), [1, 0, 0x45, 0x23]);
+//! assert_eq!(Packet::from_wire(wire).0, [1, 0x2345]);
+//! ```
+//!
 //! Choose a fixed width for platform-dependent integers.
 //!
 //! ```compile_fail
@@ -63,24 +76,106 @@
 //! #[derive(flatty_repr::WireRepr)]
 //! struct Reading(#[wire(big_endian)] u16);
 //! ```
-//!
-//! ```compile_fail,E0308
-//! #[allow(non_camel_case_types)]
-//! type u16 = flatty::wire::be::U16;
-//! #[derive(flatty_repr::WireRepr)]
-//! struct Shadow(u16);
-//! ```
 #![no_std]
 
-use flatty::Wire;
+use core::marker::PhantomData;
+use flatty::{
+    wire::{le, Bool, Float, Int},
+    Wire,
+};
 pub use flatty_macros::WireRepr;
 
 /// A sized value with a default, lossless wire representation.
+///
+/// Use these methods in generic code, including for arrays. The derive also
+/// implements `From` in both directions for each generated companion.
 pub trait WireRepr: Sized {
-    /// Convert with `From` in either direction. A sized wire value is its own representation.
-    type Repr: Wire + From<Self> + Into<Self>;
+    /// The fixed-width value stored on the wire.
+    type Repr: Wire;
+
+    /// Convert a native value to its wire representation.
+    fn into_wire(self) -> Self::Repr;
+
+    /// Recover a native value from a valid wire representation.
+    fn from_wire(value: Self::Repr) -> Self;
 }
 
-impl<T: Wire> WireRepr for T {
-    type Repr = T;
+macro_rules! native {
+    ($($native:ty => $wire:ty),+ $(,)?) => {$(
+        impl WireRepr for $native {
+            type Repr = $wire;
+
+            fn into_wire(self) -> Self::Repr {
+                self.into()
+            }
+
+            fn from_wire(value: Self::Repr) -> Self {
+                value.into()
+            }
+        }
+    )+};
+}
+
+native! {
+    bool => Bool,
+    u16 => le::U16,
+    i16 => le::I16,
+    u32 => le::U32,
+    i32 => le::I32,
+    u64 => le::U64,
+    i64 => le::I64,
+    u128 => le::U128,
+    i128 => le::I128,
+    f32 => le::F32,
+    f64 => le::F64,
+}
+
+// A blanket implementation for all Wire types would overlap both the
+// native conversions and the element-wise conversion for arrays.
+macro_rules! identity {
+    () => {
+        type Repr = Self;
+
+        fn into_wire(self) -> Self {
+            self
+        }
+
+        fn from_wire(value: Self) -> Self {
+            value
+        }
+    };
+}
+
+impl WireRepr for () {
+    identity!();
+}
+impl WireRepr for u8 {
+    identity!();
+}
+impl WireRepr for i8 {
+    identity!();
+}
+impl WireRepr for Bool {
+    identity!();
+}
+impl<T: ?Sized> WireRepr for PhantomData<T> {
+    identity!();
+}
+impl<const BE: bool, const N: usize, const S: bool> WireRepr for Int<BE, N, S> {
+    identity!();
+}
+impl<const BE: bool, const N: usize> WireRepr for Float<BE, N> {
+    identity!();
+}
+
+impl<T: WireRepr, const N: usize> WireRepr for [T; N] {
+    type Repr = [T::Repr; N];
+
+    fn into_wire(self) -> Self::Repr {
+        self.map(T::into_wire)
+    }
+
+    fn from_wire(value: Self::Repr) -> Self {
+        value.map(T::from_wire)
+    }
 }

@@ -1,11 +1,7 @@
-use crate::{
-    context,
-    items::{base::member, enum_::matching_fields},
-    utils::generic,
-};
+use crate::{context, items::base::member, utils::generic};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use syn::{parse_quote, Attribute, Data, DeriveInput, Error, Fields, Generics, LitStr, Type};
+use syn::{parse_quote, Attribute, Data, DeriveInput, Error, Fields, Generics, LitStr};
 
 fn companion_name(input: &DeriveInput) -> syn::Result<Ident> {
     let mut name = None;
@@ -31,63 +27,6 @@ fn check_attrs(attrs: &[Attribute]) -> syn::Result<()> {
     Ok(())
 }
 
-/// Only directly named primitives select an endian automatically. Explicit
-/// wire fields and other Rust types use their own WireRepr, even when nested.
-fn representation(ty: &mut Type, generics: &mut Generics) -> syn::Result<Type> {
-    match ty {
-        Type::Array(array) => {
-            let item = representation(&mut array.elem, generics)?;
-            let len = &array.len;
-            return Ok(parse_quote!([#item; #len]));
-        }
-        Type::Group(g) => return representation(&mut g.elem, generics),
-        Type::Paren(p) => return representation(&mut p.elem, generics),
-        Type::Path(path) if path.qself.is_none() => {
-            let parts = &path.path.segments;
-            let primitive = parts.len() == 1
-                || (parts.len() == 3
-                    && (parts[0].ident == "core" || parts[0].ident == "std")
-                    && parts[1].ident == "primitive");
-            if primitive {
-                let name = &parts.last().unwrap().ident;
-                let repr: Option<Type> = match name.to_string().as_str() {
-                    "bool" => Some(parse_quote!(::flatty::wire::Bool)),
-                    "u8" | "i8" => Some(parse_quote!(::core::primitive::#name)),
-                    "u16" | "i16" | "u32" | "i32" | "u64" | "i64" | "u128" | "i128" | "f32" | "f64" => {
-                        let wire = format_ident!("{}", name.to_string().to_uppercase());
-                        Some(parse_quote!(::flatty::wire::le::#wire))
-                    }
-                    "usize" | "isize" => return Err(Error::new_spanned(ty, "use a fixed-width integer for a wire field")),
-                    _ => None,
-                };
-                if let Some(repr) = repr {
-                    // Make rustc check the primitive on the way back. A local
-                    // alias named u16 could otherwise silently change byte order.
-                    *ty = parse_quote!(::core::primitive::#name);
-                    return Ok(repr);
-                }
-            }
-        }
-        _ => {}
-    }
-    generics.make_where_clause().predicates.push(parse_quote! {
-        #ty: ::flatty_repr::WireRepr<Repr: ::core::marker::Copy>
-    });
-    Ok(parse_quote!(<#ty as ::flatty_repr::WireRepr>::Repr))
-}
-
-fn convert(value: TokenStream, target: &Type) -> TokenStream {
-    match target {
-        Type::Array(array) => {
-            let element = convert(quote!(__element), &array.elem);
-            quote! { (#value).map(|__element| #element) }
-        }
-        Type::Group(g) => convert(value, &g.elem),
-        Type::Paren(p) => convert(value, &p.elem),
-        _ => quote!(::core::convert::Into::<#target>::into(#value)),
-    }
-}
-
 /// Convert the fields of a struct or one variant. Keep user paths in the
 /// declaring scope and leave the layout of the native type completely alone.
 fn fields(
@@ -102,15 +41,16 @@ fn fields(
         check_attrs(&field.attrs)?;
         let key = member(field, i);
         let local = format_ident!("__field_{i}");
-        let wire_ty = representation(&mut field.ty, generics)?;
-        let to_wire = convert(quote!(#local), &wire_ty);
+        let ty = &field.ty;
+        generics.make_where_clause().predicates.push(parse_quote! {
+            #ty: ::flatty_repr::WireRepr<Repr: ::core::marker::Copy>
+        });
         let value = if borrowed { quote!(*#local) } else { quote!(#local) };
-        let from_wire = convert(value, &field.ty);
         bindings.extend(quote!(#key: #local,));
-        encode.extend(quote!(#key: #to_wire,));
-        decode.extend(quote!(#key: #from_wire,));
+        encode.extend(quote!(#key: <#ty as ::flatty_repr::WireRepr>::into_wire(#local),));
+        decode.extend(quote!(#key: <#ty as ::flatty_repr::WireRepr>::from_wire(#value),));
         field.attrs.clear();
-        field.ty = wire_ty;
+        field.ty = parse_quote!(<#ty as ::flatty_repr::WireRepr>::Repr);
     }
     Ok((bindings, encode, decode))
 }
@@ -131,40 +71,31 @@ pub fn generate(mut input: DeriveInput) -> syn::Result<TokenStream> {
             )
         }
         Data::Enum(data) => {
-            let fieldless = data.variants.iter().all(|v| v.fields.is_empty());
-            let mut variants = Vec::new();
+            let mut encode = TokenStream::new();
             let mut decode = TokenStream::new();
             for variant in &mut data.variants {
                 check_attrs(&variant.attrs)?;
                 if let Some((_, discriminant)) = &variant.discriminant {
                     return Err(Error::new_spanned(discriminant, "WireRepr requires implicit discriminants"));
                 }
-                variant.attrs.clear();
+                // Both native and stored layouts use initializers, so rustc
+                // sees no direct construction of the generated variants.
+                variant.attrs = vec![parse_quote!(#[allow(dead_code)])];
                 let name = &variant.ident;
                 let (bindings, into, from) = fields(&mut variant.fields, generics, true)?;
-                variants.push((name.clone(), bindings.clone(), into));
+                encode.extend(quote! {
+                    #native::#name { #bindings } =>
+                        <Self as ::flatty::FlatLayout>::from_init(#module::init::#name { #into })
+                            .expect("sized fields fit in their variant"),
+                });
                 decode.extend(quote! {
                     #module::Ref::#name { #bindings } => Self::#name { #from },
                 });
             }
-            let direct = matching_fields(data).is_some();
-            let arms = variants.into_iter().map(|(name, bindings, into)| {
-                let build = if direct {
-                    quote! { Self::#name { #into } }
-                } else {
-                    quote! {
-                        <Self as ::flatty::FlatLayout>::from_init(#module::init::#name { #into })
-                            .expect("sized fields fit in their variant")
-                    }
-                };
-                quote! { #native::#name { #bindings } => #build, }
-            });
-            let view = if fieldless {
-                quote!(value)
-            } else {
-                quote!(::flatty::FlatEnum::view(&value))
-            };
-            (quote!(match value { #(#arms)* }), quote!(match #view { #decode }))
+            (
+                quote!(match value { #encode }),
+                quote!(match ::flatty::FlatEnum::view(&value) { #decode }),
+            )
         }
         Data::Union(_) => return Err(Error::new_spanned(&native, "WireRepr does not support unions")),
     };
@@ -182,6 +113,14 @@ pub fn generate(mut input: DeriveInput) -> syn::Result<TokenStream> {
         }
         impl #params ::flatty_repr::WireRepr for #native #args #bounds {
             type Repr = #wire #args;
+
+            fn into_wire(self) -> #wire #args {
+                ::core::convert::From::from(self)
+            }
+
+            fn from_wire(value: #wire #args) -> Self {
+                ::core::convert::From::from(value)
+            }
         }
         impl #params ::core::convert::From<#native #args> for #wire #args #bounds {
             fn from(value: #native #args) -> Self { #encode }

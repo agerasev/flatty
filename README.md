@@ -173,7 +173,9 @@ assert_eq!(frame.used_bytes(), [1, 0x34, 0x12]);
 assert!(matches!(Command::from(frame), Command::Set(0x1234)));
 ```
 
-By default, the companion is named `WireCommand`. Override the name with `#[wire(name = "Packet")]`. The derive maps directly named multi-byte numbers to little-endian fields and `bool` to `wire::Bool`. Arrays are mapped element by element. Nested types use their own `WireRepr::Repr`. A sized `Wire` value represents itself, so explicitly big-endian fields keep their byte order. See [flatty-repr](repr/src/lib.rs) for generic bounds and examples.
+By default, the companion is named `WireCommand`. Override the name with `#[wire(name = "Packet")]`. Every field uses its `WireRepr::Repr`, including aliases, generic arguments and nested messages. The representation must implement `Copy`. Fixed-width native numbers use little endian, `bool` uses `wire::Bool`, and explicit wire numbers keep their byte order. Arrays convert element by element.
+
+In generic code, call `value.into_wire()` and `T::from_wire(repr)`. The derive also implements `From` in both directions for each generated companion. See [flatty-repr](repr/src/lib.rs) for examples.
 
 ### Owned storage and shared memory
 
