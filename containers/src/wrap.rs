@@ -49,9 +49,16 @@ impl<F: Flat + ?Sized, P: TrustedRef> FlatWrap<F, P> {
 }
 
 impl<F: Flat + ?Sized, P: TrustedRef<Target = [u8]>> FlatWrap<F, P> {
-    pub fn from_wrapped_bytes(pointer: P) -> Result<Self, Error> {
-        F::validate(&pointer)?;
+    /// Validate initialized storage, returning its owner on failure.
+    pub fn try_from_wrapped_bytes(pointer: P) -> Result<Self, (Error, P)> {
+        if let Err(error) = F::validate(&pointer) {
+            return Err((error, pointer));
+        }
         Ok(unsafe { Self::from_wrapped_bytes_unchecked(pointer) })
+    }
+
+    pub fn from_wrapped_bytes(pointer: P) -> Result<Self, Error> {
+        Self::try_from_wrapped_bytes(pointer).map_err(|(error, _)| error)
     }
 }
 
@@ -87,10 +94,26 @@ impl<F: Flat + ?Sized> FlatWrap<F, Aligned> {
 }
 
 impl<F: AsBytes + ?Sized, P: TrustedRef<Target = [u8]> + DerefMut> FlatWrap<F, P> {
-    /// Initialize a value in a buffer of initialized bytes.
-    pub fn new_in_place_bytes(mut pointer: P, emplacer: impl Emplacer<F>) -> Result<Self, Error> {
-        F::new_in_place_bytes(&mut pointer, emplacer)?;
+    /// Initialize a value, returning the owner if emplacement fails.
+    /// The bytes stay initialized but their contents may change.
+    pub fn try_new_in_place_bytes(mut pointer: P, emplacer: impl Emplacer<F>) -> Result<Self, (Error, P)> {
+        if let Err(error) = F::new_in_place_bytes(&mut pointer, emplacer) {
+            return Err((error, pointer));
+        }
         Ok(unsafe { Self::from_wrapped_bytes_unchecked(pointer) })
+    }
+
+    /// Initialize a value in a buffer of initialized bytes.
+    pub fn new_in_place_bytes(pointer: P, emplacer: impl Emplacer<F>) -> Result<Self, Error> {
+        Self::try_new_in_place_bytes(pointer, emplacer).map_err(|(error, _)| error)
+    }
+
+    /// Like [`Self::try_new_in_place_bytes`] using the default emplacer.
+    pub fn try_default_in_place_bytes(pointer: P) -> Result<Self, (Error, P)>
+    where
+        F: FlatDefault,
+    {
+        Self::try_new_in_place_bytes(pointer, F::default_emplacer())
     }
 
     /// Initialize a default value in already initialized storage.
@@ -103,9 +126,25 @@ impl<F: AsBytes + ?Sized, P: TrustedRef<Target = [u8]> + DerefMut> FlatWrap<F, P
 }
 
 impl<F: Flat + ?Sized, P: TrustedRef<Target = [MaybeUninit<u8>]> + DerefMut> FlatWrap<F, P> {
-    pub fn new_in_place(mut pointer: P, emplacer: impl Emplacer<F>) -> Result<Self, Error> {
-        F::new_in_place(&mut pointer, emplacer)?;
+    /// Initialize a value, returning the owner if emplacement fails.
+    /// On failure storage may be partially initialized.
+    pub fn try_new_in_place(mut pointer: P, emplacer: impl Emplacer<F>) -> Result<Self, (Error, P)> {
+        if let Err(error) = F::new_in_place(&mut pointer, emplacer) {
+            return Err((error, pointer));
+        }
         Ok(unsafe { Self::from_wrapped_bytes_unchecked(pointer) })
+    }
+
+    pub fn new_in_place(pointer: P, emplacer: impl Emplacer<F>) -> Result<Self, Error> {
+        Self::try_new_in_place(pointer, emplacer).map_err(|(error, _)| error)
+    }
+
+    /// Like [`Self::try_new_in_place`] using the default emplacer.
+    pub fn try_default_in_place(pointer: P) -> Result<Self, (Error, P)>
+    where
+        F: FlatDefault,
+    {
+        Self::try_new_in_place(pointer, F::default_emplacer())
     }
 
     pub fn default_in_place(pointer: P) -> Result<Self, Error>
@@ -187,6 +226,38 @@ mod tests {
     use super::*;
     use crate::{bytes::Aligned, vec::FlatVec};
     use flatty_base::traits::FlatValidate;
+
+    #[test]
+    fn recover_initialized_owner_after_validation_and_emplacement() {
+        type Values = FlatWrap<FlatVec<u8, u8>, Vec<u8>>;
+        let bytes = Vec::from([9, 8, 7]);
+        let address = bytes.as_ptr();
+        let (_, bytes) = Values::try_from_wrapped_bytes(bytes).err().unwrap();
+        assert_eq!(bytes.as_ptr(), address);
+        assert_eq!(bytes, [9, 8, 7]);
+        let (_, bytes) = Values::try_new_in_place_bytes(bytes, crate::flat_vec![1, 2, 3])
+            .err()
+            .unwrap();
+        assert_eq!(bytes.as_ptr(), address);
+        let (_, bytes) = FlatWrap::<[u8; 4], _>::try_default_in_place_bytes(bytes).err().unwrap();
+        assert_eq!(bytes.as_ptr(), address);
+        let value = Values::try_default_in_place_bytes(bytes).unwrap();
+        assert!(value.is_empty());
+        let bytes = value.into_inner();
+        assert_eq!(bytes.as_ptr(), address);
+    }
+
+    #[test]
+    fn recover_uninitialized_owner_after_emplacement() {
+        let storage = Aligned::new(1, 4);
+        let address = storage.as_ptr();
+        let (_, storage) = FlatWrap::<u32, _>::try_default_in_place(storage).err().unwrap();
+        assert_eq!(storage.as_ptr(), address);
+        let (_, storage) = FlatWrap::<u32, _>::try_new_in_place(storage, 2u32).err().unwrap();
+        assert_eq!(storage.as_ptr(), address);
+        let value = FlatWrap::<u8, _>::try_new_in_place(storage, 3u8).map_err(|(e, _)| e).unwrap();
+        assert_eq!(*value, 3);
+    }
 
     #[test]
     fn initialized_native_storage() {
