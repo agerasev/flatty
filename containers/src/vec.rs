@@ -78,6 +78,17 @@ impl<T: Flat, L: Flat + Length> FlatVec<T, L> {
             .checked_div(size_of::<T>())
             .unwrap_or(0)
     }
+
+    fn check_length(count: usize) -> Result<(), Error> {
+        // A zero-sized element has no storage slots in this layout.
+        if L::from_usize(count).is_none() || (size_of::<T>() == 0 && count != 0) {
+            return Err(Error {
+                kind: ErrorKind::LengthOverflow,
+                pos: 0,
+            });
+        }
+        Ok(())
+    }
 }
 
 unsafe impl<T: Flat, L: Flat + Length> FlatLayout for FlatVec<T, L> {
@@ -105,8 +116,11 @@ where
     L: Flat + Length,
 {
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatVec<T, L>, Error> {
-        // Include the gap after the length, all spare slots and any tail padding.
-        bytes[size_of::<L>()..].fill(MaybeUninit::new(0));
+        // Include the gap after the length, all spare slots and tail padding,
+        // but leave bytes outside the vector's actual layout untouched.
+        let target = unsafe { FlatVec::<T, L>::ptr_from_bytes(bytes as *mut _ as *mut [u8]) };
+        let len = unsafe { FlatVec::<T, L>::ptr_to_bytes(target).len() };
+        bytes[size_of::<L>()..len].fill(MaybeUninit::new(0));
         unsafe { (bytes.as_mut_ptr() as *mut L).write(L::ZERO) };
         // Now it's safe to assume that `Self` is initialized, because vector data is `[MaybeInvalid<T>]`.
         Ok(unsafe { FlatVec::from_mut_uninit_bytes_unchecked(bytes) })
@@ -119,6 +133,7 @@ where
     L: Flat + Length,
 {
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatVec<T, L>, Error> {
+        FlatVec::<T, L>::check_length(N)?;
         let vec = unsafe { <Empty as Emplacer<FlatVec<T, L>>>::emplace_unchecked(Empty, bytes) }?;
         if vec.capacity() < N {
             return Err(Error {
@@ -137,9 +152,11 @@ where
     L: Flat + Length,
 {
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatVec<T, L>, Error> {
+        FlatVec::<T, L>::check_length(self.0.size_hint().0)?;
         let vec = unsafe { <Empty as Emplacer<FlatVec<T, L>>>::emplace_unchecked(Empty, bytes) }?;
         for x in self.0 {
             if vec.push(x).is_err() {
+                FlatVec::<T, L>::check_length(vec.len() + 1)?;
                 return Err(Error {
                     kind: ErrorKind::InsufficientSize,
                     pos: 0,
@@ -169,15 +186,19 @@ where
 {
     unsafe fn validate_unchecked(bytes: &[MaybeUninit<u8>]) -> Result<(), Error> {
         unsafe { L::validate_unchecked(bytes) }?;
-        let len = unsafe { L::from_uninit_bytes_unchecked(bytes) }.to_usize();
+        let len = unsafe { L::from_uninit_bytes_unchecked(bytes) }.to_usize().ok_or(Error {
+            kind: ErrorKind::LengthOverflow,
+            pos: 0,
+        })?;
+        Self::check_length(len)?;
         let data = &bytes[Self::DATA_OFFSET..];
         let capacity = Self::slots(bytes.len());
-        let Some(len) = len.filter(|&len| len <= capacity) else {
+        if len > capacity {
             return Err(Error {
                 kind: ErrorKind::InsufficientSize,
                 pos: Self::DATA_OFFSET,
             });
-        };
+        }
         for i in 0..len {
             let start = i * size_of::<T>();
             unsafe { T::validate_unchecked(&data[start..start + size_of::<T>()]) }
@@ -220,6 +241,31 @@ mod tests {
     use super::*;
     use crate::bytes::Aligned;
     use std::mem::{align_of_val, size_of_val, swap};
+
+    #[test]
+    fn initialization_preserves_incomplete_slot() {
+        let mut bytes = [0xff; 6];
+        let vec = FlatVec::<[u8; 3], u8>::default_in_place_bytes(&mut bytes).unwrap();
+        assert_eq!(vec.as_bytes(), [0; 4]);
+        assert_eq!(&bytes[4..], &[0xff; 2]);
+    }
+
+    #[test]
+    fn distinguish_unrepresentable_counts_from_short_storage() {
+        type V = FlatVec<u8, u8>;
+        let mut bytes = [0u8; 300];
+        let err = V::new_in_place_bytes(&mut bytes, FromArray([1u8; 256])).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::LengthOverflow);
+        let iter = (0..256).filter(|_| true).map(|_| 1u8);
+        let err = V::new_in_place_bytes(&mut bytes, FromIterator(iter)).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::LengthOverflow);
+        let err = V::new_in_place_bytes(&mut bytes[..2], FromIterator((0..256).map(|_| 1u8))).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::LengthOverflow);
+        let err = V::new_in_place_bytes(&mut bytes[..2], FromArray([1u8; 2])).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InsufficientSize);
+        let vec = V::new_in_place_bytes(&mut bytes, FromArray([1u8; 255])).unwrap();
+        assert_eq!(vec.len(), 255);
+    }
 
     #[test]
     fn initialized_gaps_and_transferable_slots() {

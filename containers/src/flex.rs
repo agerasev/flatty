@@ -132,7 +132,7 @@ where
 
     fn encode_offset(len: usize, pos: usize) -> Result<L, Error> {
         L::from_usize(len).filter(|offset| *offset != L::MAX).ok_or(Error {
-            kind: ErrorKind::InsufficientSize,
+            kind: ErrorKind::LengthOverflow,
             pos,
         })
     }
@@ -255,7 +255,7 @@ where
                 data.len()
             } else {
                 offset.to_usize().ok_or(Error {
-                    kind: ErrorKind::InvalidData,
+                    kind: ErrorKind::LengthOverflow,
                     pos,
                 })?
             };
@@ -320,6 +320,7 @@ where
     fn push_at<E: Emplacer<T>>(&mut self, cursor: &mut usize, emplacer: E) -> Result<&mut T, Error> {
         let (last_pos, last_len) = self.end_from(*cursor);
         let pos = last_pos + last_len.unwrap_or(0);
+        let previous = last_len.map(|len| Self::encode_offset(len, last_pos)).transpose()?;
         if self.data.len() - pos < Self::OFFSET_SIZE + T::MIN_SIZE {
             return Err(Error {
                 kind: ErrorKind::InsufficientSize,
@@ -328,8 +329,7 @@ where
         }
         let (prefix, data) = self.data.split_at_mut(pos);
         let (slot, payload) = data.split_at_mut(Self::OFFSET_SIZE);
-        if let Some(len) = last_len {
-            let offset = Self::encode_offset(len, last_pos)?;
+        if let Some(offset) = previous {
             // First terminate the existing vector. A failed or panicking emplacer may
             // leave arbitrary bytes in the new payload, so it must be unreachable.
             L::ZERO.emplace(slot)?;
@@ -417,6 +417,26 @@ mod tests {
     use super::*;
     use crate::{bytes::Aligned, vec::FlatVec};
     use core::mem::{align_of_val, size_of_val};
+
+    #[test]
+    fn a_reserved_or_oversized_offset_cannot_be_fixed_by_growing_storage() {
+        type Items = FlexVec<FlatVec<u8, u8>, u8>;
+        for count in [253, 254] {
+            let mut storage = [0u8; 300];
+            let items = Items::default_in_place_bytes(&mut storage).unwrap();
+            items.push(crate::vec::FromIterator((0..count).map(|_| 1))).unwrap();
+            let err = items.push_default().unwrap_err();
+            assert_eq!(
+                err,
+                Error {
+                    kind: ErrorKind::LengthOverflow,
+                    pos: 0
+                }
+            );
+            Items::validate(items.as_bytes()).unwrap();
+            assert_eq!(items.iter().next().unwrap().len(), count);
+        }
+    }
 
     #[test]
     fn cursor_tracks_mutated_items_and_recovers_after_failure() {

@@ -13,6 +13,9 @@ pub struct Error {
 pub enum ErrorKind {
     /// The byte slice has insufficient size to be interpreted as required type.
     InsufficientSize,
+    /// A length or offset cannot be represented in its field or on this target.
+    /// Retrying with a larger buffer cannot fix this error.
+    LengthOverflow,
     /// Memory isn't properly aligned to be interpreted as required type.
     BadAlign,
     /// Enum binary representation contains index that doesn't match any of possible enum states.
@@ -38,6 +41,7 @@ impl Display for Error {
             "{} at byte {}",
             match self.kind {
                 ErrorKind::InsufficientSize => "insufficient size",
+                ErrorKind::LengthOverflow => "length or offset out of range",
                 ErrorKind::BadAlign => "bad align",
                 ErrorKind::InvalidEnumTag => "invalid enum tag",
                 ErrorKind::InvalidData => "invalid data",

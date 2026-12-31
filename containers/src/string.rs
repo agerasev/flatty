@@ -57,7 +57,8 @@ pub struct FromStr<S: AsRef<str>>(pub S);
 unsafe impl<L: Flat + Length> Emplacer<FlatString<L>> for Empty {
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatString<L>, Error> {
         // The entire tail, including spare capacity, is stored as [u8].
-        bytes[size_of::<L>()..].fill(MaybeUninit::new(0));
+        let len = floor_mul(bytes.len(), FlatString::<L>::ALIGN);
+        bytes[size_of::<L>()..len].fill(MaybeUninit::new(0));
         unsafe { (bytes.as_mut_ptr() as *mut L).write(L::ZERO) };
         Ok(unsafe { FlatString::from_mut_uninit_bytes_unchecked(bytes) })
     }
@@ -65,8 +66,15 @@ unsafe impl<L: Flat + Length> Emplacer<FlatString<L>> for Empty {
 
 unsafe impl<L: Flat + Length, S: AsRef<str>> Emplacer<FlatString<L>> for FromStr<S> {
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatString<L>, Error> {
+        let text = self.0.as_ref();
+        if L::from_usize(text.len()).is_none() {
+            return Err(Error {
+                kind: ErrorKind::LengthOverflow,
+                pos: 0,
+            });
+        }
         let vec = unsafe { <Empty as Emplacer<FlatString<L>>>::emplace_unchecked(Empty, bytes) }?;
-        vec.push_str(self.0.as_ref()).map_err(|_| Error {
+        vec.push_str(text).map_err(|_| Error {
             kind: ErrorKind::InsufficientSize,
             pos: 0,
         })?;
@@ -85,14 +93,17 @@ impl<L: Flat + Length> FlatDefault for FlatString<L> {
 unsafe impl<L: Flat + Length> FlatValidate for FlatString<L> {
     unsafe fn validate_unchecked(bytes: &[MaybeUninit<u8>]) -> Result<(), Error> {
         unsafe { L::validate_unchecked(bytes) }?;
-        let len = unsafe { L::from_uninit_bytes_unchecked(bytes) }.to_usize();
+        let len = unsafe { L::from_uninit_bytes_unchecked(bytes) }.to_usize().ok_or(Error {
+            kind: ErrorKind::LengthOverflow,
+            pos: 0,
+        })?;
         let data = &bytes[Self::MIN_SIZE..];
-        let Some(len) = len.filter(|&len| len <= floor_mul(data.len(), Self::ALIGN)) else {
+        if len > floor_mul(data.len(), Self::ALIGN) {
             return Err(Error {
                 kind: ErrorKind::InsufficientSize,
                 pos: Self::MIN_SIZE,
             });
-        };
+        }
         // Only the occupied UTF-8 bytes need to be inspected.
         let text = unsafe { data[..len].assume_init_ref() };
         match from_utf8(text) {
@@ -143,6 +154,27 @@ pub use flat_string;
 mod tests {
     use super::*;
     use crate::bytes::Aligned;
+
+    #[test]
+    fn initialization_preserves_unaligned_suffix() {
+        let mut bytes = Aligned::from_slice(&[0xff; 10], 4);
+        let value = FlatString::<u32>::new_in_place_bytes(&mut bytes, FromStr("a")).unwrap();
+        assert_eq!(value.as_bytes().len(), 8);
+        assert_eq!(&bytes[8..], &[0xff; 2]);
+    }
+
+    #[test]
+    fn length_overflow_counts_utf8_bytes() {
+        type S = FlatString<u8>;
+        let text = "é".repeat(128);
+        let mut bytes = [0u8; 300];
+        for size in [2, 300] {
+            let err = S::new_in_place_bytes(&mut bytes[..size], FromStr(&text)).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::LengthOverflow);
+        }
+        let err = S::new_in_place_bytes(&mut bytes[..2], FromStr("é")).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InsufficientSize);
+    }
 
     #[test]
     fn push_str() {
