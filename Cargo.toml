@@ -1,7 +1,7 @@
 [workspace.package]
 version = "0.1.0-rc.8"
 edition = "2021"
-rust-version = "1.69"
+rust-version = "1.101"
 
 authors = ["Alexey Gerasev <alexey.gerasev@gmail.com>"]
 homepage = "https://gitlab.com/agerasev/flatty"
@@ -10,11 +10,12 @@ license = "MIT/Apache-2.0"
 readme = "README.md"
 
 [workspace.dependencies]
-flatty-macros = { path = "macros", version = "0.1.0-rc.7" }
-flatty-base = { path = "base", version = "0.1.0-rc.7", default-features = false }
-flatty-wire = { path = "wire", version = "0.1.0-rc.7", default-features = false }
-flatty-containers = { path = "containers", version = "0.1.0-rc.7", default-features = false }
-flatty = { path = ".", version = "0.1.0-rc.7", default-features = false }
+stavec = { version = "0.5.0", default-features = false }
+flatty-macros = { path = "macros", version = "0.1.0-rc.8" }
+flatty-base = { path = "base", version = "0.1.0-rc.8", default-features = false }
+flatty-wire = { path = "wire", version = "0.1.0-rc.8", default-features = false }
+flatty-containers = { path = "containers", version = "0.1.0-rc.8", default-features = false }
+flatty = { path = ".", version = "0.1.0-rc.8", default-features = false }
 
 [package]
 name = "flatty"

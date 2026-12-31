@@ -2,6 +2,7 @@
 name = "flatty-macros"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 description = "Flatty procedural macros"
 authors.workspace = true

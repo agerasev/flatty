@@ -1,7 +1,7 @@
 use crate::{
     error::Error,
-    traits::{AsBytes, FlatSized, FlatUnsized},
-    utils::mem::{check_align_and_min_size, slice_ptr_len},
+    traits::{AsBytes, Flat, FlatLayout},
+    utils::mem::check_align_and_min_size,
 };
 use core::mem::MaybeUninit;
 
@@ -15,7 +15,7 @@ use core::mem::MaybeUninit;
 /// valid for the metadata computed by `T::ptr_from_bytes`. Return a reference
 /// to that value. For an [`AsBytes`] target, never deinitialize
 /// any previously initialized byte, even on error or unwind.
-pub unsafe trait Emplacer<T: FlatUnsized + ?Sized>: Sized {
+pub unsafe trait Emplacer<T: FlatLayout + ?Sized>: Sized {
     /// # Safety
     ///
     /// The slice must be aligned for `T` and contain at least `T::MIN_SIZE` bytes.
@@ -92,26 +92,24 @@ unsafe impl<T: AsBytes + ?Sized, F: FnOnce(&mut [u8]) -> Result<(), Error>> Empl
         // Compute the backing length from pointer metadata alone. A sized
         // value may occupy only a prefix of the caller's buffer.
         let target = unsafe { T::ptr_from_bytes(bytes as *mut _ as *mut [u8]) };
-        let len = unsafe { slice_ptr_len(T::ptr_to_bytes(target)) };
+        let len = unsafe { T::ptr_to_bytes(target).len() };
         let storage = &mut bytes[..len];
         storage.fill(MaybeUninit::new(0));
         // SAFETY: Every byte in this range was just initialized.
-        let initialized = unsafe { &mut *(storage as *mut [MaybeUninit<u8>] as *mut [u8]) };
+        let initialized = unsafe { storage.assume_init_mut() };
         (self.0)(initialized)?;
         T::from_mut_bytes(initialized)
     }
 }
 
-/// Emplacer that cannot be instantiated and used as a placeholder for unused parameters.
-pub enum NeverEmplacer {}
-
-unsafe impl<T: FlatUnsized + ?Sized> Emplacer<T> for NeverEmplacer {
+// Generated enum initializers use ! for the fields of inactive variants.
+unsafe impl<T: FlatLayout + ?Sized> Emplacer<T> for ! {
     unsafe fn emplace_unchecked(self, _: &mut [MaybeUninit<u8>]) -> Result<&mut T, Error> {
-        unreachable!()
+        self
     }
 }
 
-unsafe impl<T: FlatSized> Emplacer<T> for T {
+unsafe impl<T: Flat> Emplacer<T> for T {
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut T, Error> {
         let ptr = Self::ptr_from_bytes(bytes as *mut _ as *mut [u8]);
         unsafe { ptr.write(self) };

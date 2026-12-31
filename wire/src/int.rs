@@ -364,6 +364,21 @@ macro_rules! derive_int_unsigned {
         derive_int!($self, $native, $from_bytes, $to_bytes);
 
         impl Unsigned for $self {}
+
+        // SAFETY: the wire format is a bijection of a native unsigned
+        // integer. TryFrom checks both the host and the header widths.
+        unsafe impl stavec::traits::Length for $self {
+            const ZERO: Self = <$self>::ZERO;
+            const MAX: Self = <$self>::MAX;
+
+            fn from_usize(value: usize) -> Option<Self> {
+                <$native>::try_from(value).ok().map(Self::from_native)
+            }
+
+            fn to_usize(self) -> Option<usize> {
+                usize::try_from(self.to_native()).ok()
+            }
+        }
     };
 }
 

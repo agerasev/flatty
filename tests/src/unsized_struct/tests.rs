@@ -3,11 +3,11 @@ macro_rules! generate_tests {
         mod tests {
             use super::{UnsizedStruct, UnsizedStructInit};
             use core::mem::{align_of_val, size_of_val};
-            use flatty::{flat_vec, prelude::*, AlignedBytes};
+            use flatty::{flat_vec, prelude::*, Aligned};
 
             #[test]
             fn init() {
-                let mut mem = AlignedBytes::new(16 + 4 * 8, 8);
+                let mut mem = Aligned::new(16 + 4 * 8, 8);
                 let us = UnsizedStruct::new_in_place(
                     &mut mem,
                     UnsizedStructInit {
@@ -38,7 +38,7 @@ macro_rules! generate_tests {
 
             #[test]
             fn default() {
-                let mut mem = AlignedBytes::new(16 + 4 * 8, 8);
+                let mut mem = Aligned::new(16 + 4 * 8, 8);
                 let us = UnsizedStruct::default_in_place(&mut mem).unwrap();
 
                 assert_eq!(us.size(), 16);
@@ -49,7 +49,7 @@ macro_rules! generate_tests {
 
             #[test]
             fn layout() {
-                let mut mem = AlignedBytes::new(16 + 4 * 8, 8);
+                let mut mem = Aligned::new(16 + 4 * 8, 8);
                 let us = UnsizedStruct::default_in_place(&mut mem).unwrap();
                 us.a = 0;
                 us.b = 0;
@@ -59,15 +59,15 @@ macro_rules! generate_tests {
                     }
                 }
 
-                assert_eq!(align_of_val(us), <UnsizedStruct as FlatBase>::ALIGN);
+                assert_eq!(align_of_val(us), <UnsizedStruct as FlatLayout>::ALIGN);
                 assert_eq!(size_of_val(us), us.size());
                 assert_eq!(us.size(), mem.len());
             }
 
             #[test]
             fn eq() {
-                let mut mem_ab = AlignedBytes::new(16 + 4 * 8, 8);
-                let mut mem_c = AlignedBytes::new(16 + 3 * 8, 8);
+                let mut mem_ab = Aligned::new(16 + 4 * 8, 8);
+                let mut mem_c = Aligned::new(16 + 3 * 8, 8);
                 {
                     UnsizedStruct::new_in_place(
                         &mut mem_ab,

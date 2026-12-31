@@ -1,4 +1,4 @@
-use crate::{utils::generic, Context};
+use crate::Context;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput, Index};
@@ -9,7 +9,7 @@ pub fn validate_code(ctx: &Context, input: &DeriveInput, bytes_ident: &TokenStre
         let var_count = Index::from(data.variants.len());
         quote! {
             let tag = unsafe {
-                <::core::primitive::#tag_type as ::flatty::traits::FlatUnsized>::from_uninit_bytes_unchecked(#bytes_ident)
+                <::core::primitive::#tag_type as ::flatty::traits::FlatLayout>::from_uninit_bytes_unchecked(#bytes_ident)
             };
             if (*tag as ::core::primitive::u64) < #var_count {
                 ::core::result::Result::Ok(())
@@ -66,15 +66,13 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     if let Data::Enum(..) = &input.data {
         let self_ident = &input.ident;
 
-        let generic_params = generic::without_defaults(&input.generics).params;
-        let generic_args = generic::args(&input.generics);
-        let where_clause = &input.generics.where_clause;
+        let (generic_params, generic_args, where_clause) = input.generics.split_for_impl();
 
         let tag_type = ctx.idents.tag.as_ref().unwrap();
 
         assert!(!ctx.info.sized);
         quote! {
-            impl<#generic_params> #self_ident<#generic_args>
+            impl #generic_params #self_ident #generic_args
             #where_clause
             {
                 pub fn tag(&self) -> #tag_type {

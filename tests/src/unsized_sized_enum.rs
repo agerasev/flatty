@@ -1,4 +1,4 @@
-use flatty::{error::ErrorKind, flat, prelude::*, AlignedBytes};
+use flatty::{error::ErrorKind, flat, prelude::*, Aligned};
 
 #[flat(sized = false, default = true)]
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -15,7 +15,7 @@ enum UnsizedSizedEnum {
 
 #[test]
 fn init_a() {
-    let mut mem = AlignedBytes::new(2, 2);
+    let mut mem = Aligned::new(2, 2);
     let use_ = UnsizedSizedEnum::default_in_place(&mut mem).unwrap();
     assert_eq!(use_.size(), 2);
 
@@ -29,7 +29,7 @@ fn init_a() {
 
 #[test]
 fn init_b() {
-    let mut mem = AlignedBytes::new(6, 2);
+    let mut mem = Aligned::new(6, 2);
     let use_ = UnsizedSizedEnum::new_in_place(&mut mem, UnsizedSizedEnumInitB(0xab, 0xcdef)).unwrap();
     assert_eq!(use_.size(), 6);
 
@@ -48,7 +48,7 @@ fn init_b() {
 
 #[test]
 fn init_c() {
-    let mut mem = AlignedBytes::new(10, 2);
+    let mut mem = Aligned::new(10, 2);
     let use_ = UnsizedSizedEnum::new_in_place(
         &mut mem,
         UnsizedSizedEnumInitC {
@@ -77,14 +77,14 @@ fn init_c() {
 
 #[test]
 fn from_bytes_err() {
-    let mem = AlignedBytes::zeroed(1, 2);
+    let mem = Aligned::zeroed(1, 2);
     let res = UnsizedSizedEnum::from_bytes(&mem);
     assert_eq!(res.err().unwrap().kind, ErrorKind::InsufficientSize);
 }
 
 #[test]
 fn init_err() {
-    let mut mem = AlignedBytes::new(3, 2);
+    let mut mem = Aligned::new(3, 2);
     let res = UnsizedSizedEnum::new_in_place(&mut mem, UnsizedSizedEnumInitB(0, 0));
     assert_eq!(res.err().unwrap().kind, ErrorKind::InsufficientSize);
 }

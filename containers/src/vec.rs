@@ -1,13 +1,12 @@
 use core::{
-    mem::MaybeUninit,
+    mem::{size_of, MaybeUninit},
     ops::{Deref, DerefMut},
-    ptr,
 };
 use flatty_base::{
     emplacer::Emplacer,
     error::{Error, ErrorKind},
-    traits::{AsBytes, Flat, FlatBase, FlatDefault, FlatSized, FlatUnsized, FlatValidate, Portable, Unaligned},
-    utils::{ceil_mul, floor_mul, max, mem::slice_ptr_len},
+    traits::{AsBytes, Flat, FlatDefault, FlatLayout, FlatValidate, Portable, Unaligned},
+    utils::floor_mul,
 };
 use stavec::GenericVec;
 
@@ -16,8 +15,8 @@ pub use stavec::traits::{Length, Slot};
 /// A spare slot may have an invalid bit pattern for `T`. When `T: AsBytes`,
 /// all its bytes must still be initialized.
 #[repr(transparent)]
-pub struct MaybeInvalid<T: FlatSized>(MaybeUninit<T>);
-unsafe impl<T: FlatSized> Slot for MaybeInvalid<T> {
+pub struct MaybeInvalid<T: Flat>(MaybeUninit<T>);
+unsafe impl<T: Flat> Slot for MaybeInvalid<T> {
     type Item = T;
 
     fn new(item: Self::Item) -> Self {
@@ -42,7 +41,7 @@ unsafe impl<T: FlatSized> Slot for MaybeInvalid<T> {
 /// or after the slots must also be initialized.
 #[repr(transparent)]
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub struct FlatVec<T, L = usize>(GenericVec<[MaybeInvalid<T>], L>)
+pub struct FlatVec<T, L = usize>(Storage<T, L>)
 where
     T: Flat + Sized,
     L: Flat + Length;
@@ -52,7 +51,7 @@ where
     T: Flat + Sized,
     L: Flat + Length,
 {
-    type Target = GenericVec<[MaybeInvalid<T>], L>;
+    type Target = Storage<T, L>;
 
     fn deref(&self) -> &Self::Target {
         &self.0
@@ -68,61 +67,31 @@ where
     }
 }
 
-trait DataOffset<T, L>
-where
-    T: Flat + Sized,
-    L: Flat + Length,
-{
-    const DATA_OFFSET: usize = ceil_mul(L::SIZE, T::ALIGN);
+type Storage<T, L> = GenericVec<[MaybeInvalid<T>], L>;
+
+impl<T: Flat, L: Flat + Length> FlatVec<T, L> {
+    const DATA_OFFSET: usize = Storage::<T, L>::DATA_OFFSET;
 
     fn slots(len: usize) -> usize {
-        floor_mul(len - Self::DATA_OFFSET, max(T::ALIGN, L::ALIGN))
-            .checked_div(T::SIZE)
+        // Reserve room for final struct padding even if L is more aligned than T.
+        (floor_mul(len, Self::ALIGN) - Self::DATA_OFFSET)
+            .checked_div(size_of::<T>())
             .unwrap_or(0)
     }
 }
 
-impl<T, L> DataOffset<T, L> for FlatVec<T, L>
-where
-    T: Flat + Sized,
-    L: Flat + Length,
-{
-}
-
-/// Sized type that has same alignment as [`FlatVec<T, L>`](`FlatVec`).
-#[repr(C)]
-pub struct FlatVecAlignAs<T, L>(T, L)
-where
-    T: Flat + Sized,
-    L: Flat + Length;
-
-unsafe impl<T, L> FlatBase for FlatVec<T, L>
-where
-    T: Flat + Sized,
-    L: Flat + Length,
-{
-    const ALIGN: usize = max(L::ALIGN, T::ALIGN);
+unsafe impl<T: Flat, L: Flat + Length> FlatLayout for FlatVec<T, L> {
+    type AlignAs = GenericVec<[MaybeInvalid<T>; 0], L>;
+    const ALIGN: usize = Storage::<T, L>::ALIGN;
     const MIN_SIZE: usize = Self::DATA_OFFSET;
 
     fn size(&self) -> usize {
-        Self::DATA_OFFSET + T::SIZE * self.len()
+        Self::DATA_OFFSET + size_of::<T>() * self.len()
     }
-}
-
-unsafe impl<T, L> FlatUnsized for FlatVec<T, L>
-where
-    T: Flat + Sized,
-    L: Flat + Length,
-{
-    type AlignAs = FlatVecAlignAs<T, L>;
 
     unsafe fn ptr_from_bytes(bytes: *mut [u8]) -> *mut Self {
-        let meta = Self::slots(slice_ptr_len(bytes));
-        ptr::slice_from_raw_parts_mut(bytes as *mut u8, meta) as *mut Self
-    }
-    unsafe fn ptr_to_bytes(this: *mut Self) -> *mut [u8] {
-        let len = Self::DATA_OFFSET + slice_ptr_len(this as *mut [T]) * T::SIZE;
-        ptr::slice_from_raw_parts_mut(this as *mut u8, ceil_mul(len, Self::ALIGN))
+        let capacity = Self::slots(bytes.len());
+        unsafe { Storage::<T, L>::ptr_from_raw_parts(bytes.cast(), capacity) as *mut Self }
     }
 }
 
@@ -137,8 +106,8 @@ where
 {
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatVec<T, L>, Error> {
         // Include the gap after the length, all spare slots and any tail padding.
-        bytes[L::SIZE..].fill(MaybeUninit::new(0));
-        unsafe { (bytes.as_mut_ptr() as *mut L).write(L::zero()) };
+        bytes[size_of::<L>()..].fill(MaybeUninit::new(0));
+        unsafe { (bytes.as_mut_ptr() as *mut L).write(L::ZERO) };
         // Now it's safe to assume that `Self` is initialized, because vector data is `[MaybeInvalid<T>]`.
         Ok(unsafe { FlatVec::from_mut_uninit_bytes_unchecked(bytes) })
     }
@@ -210,8 +179,8 @@ where
             });
         };
         for i in 0..len {
-            let start = i * T::SIZE;
-            unsafe { T::validate_unchecked(&data[start..start + T::SIZE]) }
+            let start = i * size_of::<T>();
+            unsafe { T::validate_unchecked(&data[start..start + size_of::<T>()]) }
                 .map_err(|e| e.offset(Self::DATA_OFFSET + start))?;
         }
         Ok(())
@@ -249,14 +218,14 @@ pub use flat_vec;
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
-    use crate::bytes::AlignedBytes;
+    use crate::bytes::Aligned;
     use std::mem::{align_of_val, size_of_val, swap};
 
     #[test]
     fn initialized_gaps_and_transferable_slots() {
         const OFFSET: usize = FlatVec::<u32, u8>::DATA_OFFSET;
-        let mut a = AlignedBytes::new(12, 4);
-        let mut b = AlignedBytes::new(8, 4);
+        let mut a = Aligned::new(12, 4);
+        let mut b = Aligned::new(8, 4);
         let a = FlatVec::<u32, u8>::default_in_place(&mut a).unwrap();
         let b = FlatVec::<u32, u16>::default_in_place(&mut b).unwrap();
         a.push(1).unwrap();
@@ -269,7 +238,7 @@ mod tests {
 
     #[test]
     fn initialized_tail_padding() {
-        let mut bytes = AlignedBytes::new(8, 4);
+        let mut bytes = Aligned::new(8, 4);
         let vec = FlatVec::<[u8; 3], u32>::new_in_place(&mut bytes, flat_vec![[1, 2, 3]]).unwrap();
         vec[0] = [4, 5, 6];
         assert_eq!(vec.as_bytes().len(), size_of_val(vec));
@@ -280,7 +249,7 @@ mod tests {
 
     #[test]
     fn data_offset() {
-        let mut bytes = AlignedBytes::new(4 + 3 * 4, 4);
+        let mut bytes = Aligned::new(4 + 3 * 4, 4);
         let flat_vec = FlatVec::<i32, u16>::default_in_place(&mut bytes).unwrap();
 
         assert_eq!(align_of_val(flat_vec), FlatVec::<i32, u16>::ALIGN);
@@ -288,7 +257,7 @@ mod tests {
 
     #[test]
     fn align() {
-        let mut bytes = AlignedBytes::new(4 + 3 * 2, 4);
+        let mut bytes = Aligned::new(4 + 3 * 2, 4);
         let flat_vec = FlatVec::<i16, u32>::default_in_place(&mut bytes).unwrap();
 
         assert_eq!(align_of_val(flat_vec), 4);
@@ -298,7 +267,7 @@ mod tests {
 
     #[test]
     fn len_cap() {
-        let mut bytes = AlignedBytes::new(4 + 3 * 4, 4);
+        let mut bytes = Aligned::new(4 + 3 * 4, 4);
         let flat_vec = FlatVec::<i32, u32>::default_in_place(&mut bytes).unwrap();
         assert_eq!(flat_vec.capacity(), 3);
         assert_eq!(flat_vec.len(), 0);
@@ -306,7 +275,7 @@ mod tests {
 
     #[test]
     fn size() {
-        let mut bytes = AlignedBytes::new(4 + 3 * 4, 4);
+        let mut bytes = Aligned::new(4 + 3 * 4, 4);
         let flat_vec = FlatVec::<i32, u32>::default_in_place(&mut bytes).unwrap();
         assert_eq!(FlatVec::<i32, u32>::DATA_OFFSET, flat_vec.size());
 
@@ -321,7 +290,7 @@ mod tests {
 
     #[test]
     fn push_slice() {
-        let mut bytes = AlignedBytes::new(4 * 6, 4);
+        let mut bytes = Aligned::new(4 * 6, 4);
         let vec = FlatVec::<i32, u32>::default_in_place(&mut bytes).unwrap();
         assert_eq!(vec.capacity(), 5);
         assert_eq!(vec.len(), 0);
@@ -348,13 +317,13 @@ mod tests {
 
     #[test]
     fn eq() {
-        let mut mem_a = AlignedBytes::new(4 * 5, 4);
+        let mut mem_a = Aligned::new(4 * 5, 4);
         let vec_a = FlatVec::<i32, u32>::new_in_place(&mut mem_a, flat_vec![1, 2, 3, 4]).unwrap();
 
-        let mut mem_b = AlignedBytes::new(4 * 5, 4);
+        let mut mem_b = Aligned::new(4 * 5, 4);
         let vec_b = FlatVec::<i32, u32>::new_in_place(&mut mem_b, flat_vec![1, 2, 3, 4]).unwrap();
 
-        let mut mem_c = AlignedBytes::new(4 * 3, 4);
+        let mut mem_c = Aligned::new(4 * 3, 4);
         let vec_c = FlatVec::<i32, u32>::new_in_place(&mut mem_c, flat_vec![1, 2]).unwrap();
 
         assert_eq!(vec_a, vec_b);

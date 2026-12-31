@@ -34,7 +34,7 @@
 //! assert_eq!(header.as_bytes(), &[1, 42, 0]);
 //! ```
 //!
-//! For general flat values, [`as_uninit_bytes`](traits::FlatUnsized::as_uninit_bytes)
+//! For general flat values, [`as_uninit_bytes`](traits::FlatLayout::as_uninit_bytes)
 //! permits copying the whole representation without reading padding as integers.
 //!
 //! ```
@@ -142,7 +142,7 @@
 //! + Unit type (`()`).
 //! + Signed and unsigned integers ([`u8`], [`i8`], [`u16`], [`i16`], [`u32`], [`i32`], [`u64`], [`i64`], [`u128`], [`i128`], [`usize`], [`isize`]).
 //! + Floating-point numbers ([`f32`], [`f64`]).
-//! + Array of some sized flat type ([`[T; N]`](array)` where T: `[`FlatSized`]).
+//! + Array of some sized flat type ([`[T; N]`](array)` where T: `[`Flat`]).
 //!
 //! ## Unsized
 //!
@@ -211,11 +211,11 @@
 pub use flatty_base::{
     emplacer::{self, Emplacer},
     error::{self, Error},
-    traits::{AsBytes, Flat, FlatDefault, FlatSized, Portable, Unaligned, Wire},
+    traits::{AsBytes, Flat, FlatDefault, FlatLayout, FlatValidate, Portable, Unaligned, Wire},
     utils,
 };
 #[cfg(feature = "alloc")]
-pub use flatty_containers::bytes::AlignedBytes;
+pub use flatty_containers::bytes::Aligned;
 pub use flatty_containers::{
     flex::{self, flex_vec, FlexVec},
     string::{self, FlatString},

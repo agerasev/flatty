@@ -1,4 +1,4 @@
-use flatty::{emplacer::from_fn, error::ErrorKind, flat, prelude::*, wire::Bool, AlignedBytes, Emplacer, FlatVec};
+use flatty::{emplacer::from_fn, error::ErrorKind, flat, prelude::*, wire::Bool, Aligned, Emplacer, FlatVec};
 
 #[flat(as_bytes = true)]
 #[derive(Debug)]
@@ -9,7 +9,7 @@ struct NativePair {
 
 #[test]
 fn native_bytes_keep_alignment_checks() {
-    let mut storage = AlignedBytes::zeroed(NativePair::SIZE + 1, NativePair::ALIGN);
+    let mut storage = Aligned::zeroed(core::mem::size_of::<NativePair>() + 1, NativePair::ALIGN);
     if NativePair::ALIGN > 1 {
         let init = from_fn::<NativePair>(|_| panic!("writer must not run"));
         let err = init.emplace_bytes(&mut storage[1..]).unwrap_err();
@@ -84,7 +84,7 @@ enum NativeMessage {
 
 #[test]
 fn aligned_enum_initializes_gaps_and_unused_storage() {
-    let mut storage = AlignedBytes::new(15, NativeMessage::ALIGN);
+    let mut storage = Aligned::new(15, NativeMessage::ALIGN);
     let msg = NativeMessage::new_in_place(&mut storage, NativeMessageInitEmpty).unwrap();
     assert_eq!(msg.as_bytes(), vec![0; core::mem::size_of_val(msg)]);
 

@@ -3,36 +3,31 @@ use crate::{
     error::Error,
     utils::mem::{as_uninit_bytes, check_align_and_min_size},
 };
-use core::{
-    mem::{align_of, size_of, MaybeUninit},
-    ptr,
-};
+use core::mem::{align_of, size_of, size_of_val_raw, MaybeUninit};
 
-/// Basic flat type properties.
+/// Layout and raw storage operations for sized and dynamically sized values.
 ///
 /// # Safety
 ///
-/// Alignment and minimum storage size must describe the actual layout. A value
-/// must remain valid when its backing storage is shortened to its occupied size
-/// rounded up to its alignment.
-pub unsafe trait FlatBase {
-    const ALIGN: usize;
-    const MIN_SIZE: usize;
-
-    /// Occupied size, excluding unused capacity.
-    fn size(&self) -> usize;
-}
-
-/// Raw conversions for both sized and dynamically sized flat types.
+/// `ALIGN` and `align_of::<Self::AlignAs>()` must both equal the alignment of
+/// `Self`. `MIN_SIZE` must account for all fields in the smallest valid value,
+/// including final alignment. Converting suitable storage to a
+/// pointer must preserve its address and provenance and produce valid metadata.
+/// The complete Rust layout, including padding and spare capacity, must fit in
+/// the supplied storage. Shared access must preclude mutation.
 ///
-/// # Safety
-///
-/// Pointer conversions must preserve address and provenance, and compute the
-/// correct metadata for the storage available. The backing range includes
-/// padding and spare capacity. Shared access must not permit mutation.
-pub unsafe trait FlatUnsized: FlatBase {
+/// For a valid value, `size().next_multiple_of(Self::ALIGN)` must lie between
+/// `MIN_SIZE` and the full storage size. Shortening the storage to this length
+/// must preserve the value and its occupied size.
+pub unsafe trait FlatLayout {
     /// Sized type with the same alignment as `Self`.
     type AlignAs: Sized;
+    const ALIGN: usize = align_of::<Self::AlignAs>();
+    const MIN_SIZE: usize;
+
+    /// Occupied size, excluding unused capacity. For the entire backing
+    /// range, including padding and spare capacity, use `size_of_val(self)`.
+    fn size(&self) -> usize;
 
     /// Compute the target pointer from the storage address and length alone.
     ///
@@ -47,7 +42,11 @@ pub unsafe trait FlatUnsized: FlatBase {
     ///
     /// The pointer must have valid layout and metadata, as returned by
     /// [`Self::ptr_from_bytes`]. The value may still be uninitialized.
-    unsafe fn ptr_to_bytes(this: *mut Self) -> *mut [u8];
+    unsafe fn ptr_to_bytes(this: *mut Self) -> *mut [u8] {
+        // Only the metadata is needed, even before emplacement.
+        let len = unsafe { size_of_val_raw(this) };
+        this.cast::<u8>().cast_slice(len)
+    }
 
     /// # Safety
     ///
@@ -108,7 +107,7 @@ pub unsafe trait FlatUnsized: FlatBase {
 /// references. They may inspect only the active fields, never padding or unused
 /// storage. Success must establish validity given the initialization contract
 /// of [`Self::validate_uninit`].
-pub unsafe trait FlatValidate: FlatUnsized {
+pub unsafe trait FlatValidate: FlatLayout {
     /// # Safety
     ///
     /// Same initialization requirements as [`Self::validate_uninit`]. The input
@@ -175,7 +174,7 @@ pub unsafe trait FlatValidate: FlatUnsized {
 /// The value must own no external resources and have no interior mutability.
 /// It must support bytewise copying (including uninitialized padding) without
 /// any drop obligations. All supertrait contracts must hold. Prefer `#[flat]`.
-pub unsafe trait Flat: FlatBase + FlatUnsized + FlatValidate {}
+pub unsafe trait Flat: FlatValidate {}
 
 /// A flat value whose entire representation can be read as bytes.
 ///
@@ -184,7 +183,7 @@ pub unsafe trait Flat: FlatBase + FlatUnsized + FlatValidate {}
 ///
 /// # Safety
 ///
-/// Every byte in the backing range returned by [`FlatUnsized::as_uninit_bytes`]
+/// Every byte in the backing range returned by [`FlatLayout::as_uninit_bytes`]
 /// must be initialized, including spare capacity. All valid values, moves and
 /// safe mutations must preserve this property. Sized values must have no
 /// implicit padding or inactive variant bytes.
@@ -225,7 +224,7 @@ pub unsafe trait AsBytes: Flat {
 ///
 /// # Safety
 ///
-/// [`Self::ALIGN`](FlatBase::ALIGN) must be one on every target.
+/// [`Self::ALIGN`](FlatLayout::ALIGN) must be one on every target.
 pub unsafe trait Unaligned: Flat {}
 
 /// A flat type with platform-independent layout and interpretation.
@@ -240,39 +239,25 @@ pub unsafe trait Portable: Flat {}
 /// A fully initialized, byte-aligned, platform-independent message.
 ///
 /// Implemented automatically for every type with all three guarantees.
-pub trait Wire: AsBytes + Unaligned + Portable {}
+pub trait Wire: AsBytes + Unaligned + Portable {
+    /// Bytes occupied by this message, excluding trailing spare capacity.
+    fn used_bytes(&self) -> &[u8] {
+        &self.as_bytes()[..self.size()]
+    }
+}
 
 impl<T: AsBytes + Unaligned + Portable + ?Sized> Wire for T {}
 
-/// Statically-sized flat type.
-///
-/// # Safety
-///
-/// `SIZE` must match the size of `Self`. Shared access to the entire
-/// representation must be immutable, as required by [`FlatUnsized`].
-pub unsafe trait FlatSized: FlatUnsized + Sized {
-    const SIZE: usize = size_of::<Self>();
-}
-
-unsafe impl<T: Flat> FlatSized for T {}
-
-unsafe impl<T: FlatSized> FlatBase for T {
-    const ALIGN: usize = align_of::<Self>();
-    const MIN_SIZE: usize = Self::SIZE;
+unsafe impl<T: Flat> FlatLayout for T {
+    type AlignAs = Self;
+    const MIN_SIZE: usize = size_of::<Self>();
 
     fn size(&self) -> usize {
-        Self::SIZE
+        size_of::<Self>()
     }
-}
-
-unsafe impl<T: FlatSized> FlatUnsized for T {
-    type AlignAs = T;
 
     unsafe fn ptr_from_bytes(bytes: *mut [u8]) -> *mut Self {
-        bytes as *mut Self
-    }
-    unsafe fn ptr_to_bytes(this: *mut Self) -> *mut [u8] {
-        ptr::slice_from_raw_parts_mut(this as *mut u8, Self::SIZE)
+        bytes.cast::<Self>()
     }
 }
 

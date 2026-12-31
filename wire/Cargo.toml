@@ -2,6 +2,7 @@
 name = "flatty-wire"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 description = "Fixed-endian numbers and boolean types for Flatty wire formats"
 authors.workspace = true
@@ -9,6 +10,7 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
+stavec.workspace = true
 flatty-base.workspace = true
 num-traits = { version = "0.2", default-features = false }
 serde = { version = "1.0", optional = true, default-features = false }

@@ -3,18 +3,18 @@ macro_rules! generate_tests {
         mod tests {
             use super::SizedEnum;
             use core::mem::{align_of, size_of};
-            use flatty::{prelude::*, AlignedBytes};
+            use flatty::{prelude::*, Aligned};
 
             #[test]
             fn init_a() {
-                let mut m = AlignedBytes::new(4 + 4, 4);
+                let mut m = Aligned::new(4 + 4, 4);
                 SizedEnum::new_in_place(&mut m, SizedEnum::A).unwrap();
                 assert_eq!(unsafe { m[0].assume_init() }, 0);
             }
 
             #[test]
             fn init_b() {
-                let mut m = AlignedBytes::new(4 + 4, 4);
+                let mut m = Aligned::new(4 + 4, 4);
                 let se = SizedEnum::new_in_place(&mut m, SizedEnum::B(0x1234, 0x56)).unwrap();
 
                 if let SizedEnum::B(a, b) = se {
@@ -30,7 +30,7 @@ macro_rules! generate_tests {
 
             #[test]
             fn init_c() {
-                let mut m = AlignedBytes::new(4 + 4, 4);
+                let mut m = Aligned::new(4 + 4, 4);
                 let se = SizedEnum::new_in_place(&mut m, SizedEnum::C { a: 0xab, b: 0xcdef }).unwrap();
 
                 if let SizedEnum::C { a, b } = se {
@@ -47,7 +47,7 @@ macro_rules! generate_tests {
 
             #[test]
             fn init_d() {
-                let mut m = AlignedBytes::new(4 + 4, 4);
+                let mut m = Aligned::new(4 + 4, 4);
                 let se = SizedEnum::new_in_place(&mut m, SizedEnum::D(0x12345678)).unwrap();
 
                 if let SizedEnum::D(a) = se {
@@ -62,7 +62,7 @@ macro_rules! generate_tests {
 
             #[test]
             fn interpret_c() {
-                let m = AlignedBytes::from_slice(&[2, 0, 0, 0, 0xab, 0, 0xef, 0xcd], 4);
+                let m = Aligned::from_slice(&[2, 0, 0, 0, 0xab, 0, 0xef, 0xcd], 4);
                 let s = SizedEnum::from_bytes(&m).unwrap();
 
                 if let SizedEnum::C { a, b } = s {
@@ -75,12 +75,12 @@ macro_rules! generate_tests {
 
             #[test]
             fn layout() {
-                let mut m = AlignedBytes::new(4 + 4, 4);
+                let mut m = Aligned::new(4 + 4, 4);
                 let se = SizedEnum::default_in_place(&mut m).unwrap();
 
-                assert_eq!(align_of::<SizedEnum>(), <SizedEnum as FlatBase>::ALIGN);
-                assert_eq!(size_of::<SizedEnum>(), <SizedEnum as FlatSized>::SIZE);
-                assert_eq!(<SizedEnum as FlatSized>::SIZE, se.size());
+                assert_eq!(align_of::<SizedEnum>(), <SizedEnum as FlatLayout>::ALIGN);
+                assert_eq!(size_of::<SizedEnum>(), <SizedEnum as FlatLayout>::MIN_SIZE);
+                assert_eq!(<SizedEnum as FlatLayout>::MIN_SIZE, se.size());
             }
         }
     };

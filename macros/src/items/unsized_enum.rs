@@ -1,22 +1,18 @@
-use crate::{
-    utils::{generic, type_list},
-    Context,
-};
+use crate::{items::base, utils::generic, Context};
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
-use syn::{spanned::Spanned, Data, DeriveInput, Field, Fields, Ident, WhereClause};
+use syn::{Data, DeriveInput, Field, Fields, Ident};
 
 pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     let vis = &input.vis;
     let self_ident = &input.ident;
 
     let generic_params = &input.generics.params;
-    let generic_args = generic::args(&input.generics);
-    let where_clause = &input.generics.where_clause;
+    let (_, generic_args, where_clause) = input.generics.split_for_impl();
 
     let tag_type = ctx.idents.tag.as_ref().unwrap();
     let align_as_ident = ctx.idents.align_as.as_ref().unwrap();
-    let align_as_type = quote! { #align_as_ident<#generic_args> };
+    let align_as_type = quote! { #align_as_ident #generic_args };
     let storage = format_ident!("__flatty_storage_{}", self_ident);
 
     let send_impl = gen_unsafe_trait(input, &Ident::new("Send", Span::call_site()));
@@ -66,39 +62,10 @@ pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
 fn gen_unsafe_trait(input: &DeriveInput, trait_: &Ident) -> TokenStream {
     let self_ident = &input.ident;
 
-    let generic_params = generic::without_defaults(&input.generics).params;
-    let generic_args = generic::args(&input.generics);
-    let where_clause = &input.generics.where_clause;
-
-    let bounds = if let Data::Enum(data) = &input.data {
-        data.variants
-            .iter()
-            .flat_map(|var| var.fields.iter())
-            .fold(quote! {}, |accum, field| {
-                let ty = &field.ty;
-                quote! {
-                    #accum
-                    #ty: ::core::marker::#trait_,
-                }
-            })
-    } else {
-        unreachable!();
-    };
-    let where_clause = match where_clause {
-        None => quote! { where #bounds },
-        Some(WhereClause { predicates, .. }) => {
-            let mut accum = quote! { where #predicates };
-            if !predicates.empty_or_trailing() {
-                accum = quote! { #accum, };
-            }
-            quote! { #accum #bounds }
-        }
-    };
-
+    let (params, args, _) = input.generics.split_for_impl();
+    let where_clause = generic::where_clause(input, quote! { ::core::marker::#trait_ }, None);
     quote! {
-        unsafe impl<#generic_params> ::core::marker::#trait_ for #self_ident<#generic_args>
-        #where_clause
-        {}
+        unsafe impl #params ::core::marker::#trait_ for #self_ident #args #where_clause {}
     }
 }
 
@@ -149,106 +116,57 @@ fn gen_ref_struct(_ctx: &Context, input: &DeriveInput, mutable: bool, ref_ident:
     }
 }
 
-fn gen_ref_impl(
-    ctx: &Context,
-    input: &DeriveInput,
-    mutable: bool,
-    ref_ident: &Ident,
-    ref_method_name: TokenStream,
-    iter_data_type: TokenStream,
-) -> TokenStream {
+fn gen_ref_impl(ctx: &Context, input: &DeriveInput, mutable: bool, ref_ident: &Ident, method: Ident) -> TokenStream {
     let self_ident = &input.ident;
     let storage = format_ident!("__flatty_storage_{}", self_ident);
-    let mut_ = if mutable { Some(quote! { mut }) } else { None };
-    let payload = if mutable {
-        quote! { #storage::Storage::data_mut(&mut self.storage) }
-    } else {
-        quote! { #storage::Storage::data(&self.storage) }
-    };
-    let tag_type = ctx.idents.tag.as_ref().unwrap();
-
-    let generic_params = generic::without_defaults(&input.generics).params;
-    let generic_args = generic::args(&input.generics);
-    let where_clause = &input.generics.where_clause;
-
-    let match_body = if let Data::Enum(data) = &input.data {
-        let bind = |i: usize, f: &Field| -> Ident {
-            match &f.ident {
-                Some(ident) => ident.clone(),
-                None => Ident::new(&format!("b{i}"), f.span()),
-            }
-        };
-        data.variants.iter().fold(quote! {}, |accum, var| {
-            let var_ident = &var.ident;
-            let bindings = if !var.fields.is_empty() {
-                let preface = {
-                    let type_list = type_list(var.fields.iter());
-                    quote! {
-                        let iter = unsafe {
-                            ::flatty::utils::iter::DataIter::new_unchecked(
-                                ::flatty::utils::iter::#iter_data_type::new(#payload),
-                                ::flatty::utils::iter::type_list!(#type_list),
-                            )
-                        };
-                    }
-                };
-                let bindings = {
-                    let iter = var.fields.iter();
-                    let len = iter.len();
-                    iter.enumerate().fold(quote! {}, |a, (i, f)| {
-                        let binding = bind(i, f);
-                        let value = if i + 1 < len {
-                            quote! { let (iter, #binding) = iter.next(); }
-                        } else {
-                            quote! { let #binding = iter.finalize(); }
-                        };
-                        quote! {
-                            #a
-                            #value
-                        }
-                    })
-                };
-                quote! {
-                    #preface
-                    #bindings
-                }
-            } else {
-                quote! {}
-            };
-            let result = {
-                let pattern = {
-                    let contents = var.fields.iter().enumerate().fold(quote! {}, |a, (i, f)| {
-                        let binding = bind(i, f);
-                        quote! { #a #binding, }
-                    });
-                    match &var.fields {
-                        Fields::Unit => quote! {},
-                        Fields::Named(..) => quote! { { #contents } },
-                        Fields::Unnamed(..) => quote! { (#contents) },
-                    }
-                };
-                quote! { #ref_ident::#var_ident #pattern }
-            };
+    let mut_ = mutable.then(|| quote! { mut });
+    let tag = ctx.idents.tag.as_ref().unwrap();
+    let (params, args, where_clause) = input.generics.split_for_impl();
+    let mut ref_generics = input.generics.clone();
+    ref_generics.params.insert(0, syn::parse_quote!('_));
+    let (_, ref_args, _) = ref_generics.split_for_impl();
+    let Data::Enum(data) = &input.data else { unreachable!() };
+    let variants = data.variants.iter().enumerate().map(|(index, variant)| {
+        let name = &variant.ident;
+        let layout = base::layout_ident(index);
+        let parts: Vec<_> = (0..variant.fields.len()).map(|i| format_ident!("__flatty_part_{i}")).collect();
+        let prepare = if variant.fields.is_empty() {
+            quote! {}
+        } else if mutable {
             quote! {
-                #accum
-                #tag_type::#var_ident => {
-                    #bindings
-                    #result
-                }
+                let data = unsafe { #storage::Storage::data_mut(&mut self.storage) };
+                let [#(#parts),*] = ::flatty::utils::layout::Fields::split_mut(&Self::#layout, data);
             }
-        })
-    } else {
-        unreachable!();
-    };
-
+        } else {
+            quote! { let data = #storage::Storage::data(&self.storage); }
+        };
+        let fields = variant.fields.iter().enumerate().map(|(i, field)| {
+            let ty = &field.ty;
+            let label = field.ident.as_ref().map(|name| quote! { #name: });
+            let value = if mutable {
+                let part = &parts[i];
+                quote! { <#ty as ::flatty::traits::FlatLayout>::from_mut_uninit_bytes_unchecked(#part) }
+            } else {
+                quote! { <#ty as ::flatty::traits::FlatLayout>::from_uninit_bytes_unchecked(&data[Self::#layout.offsets[#i]..]) }
+            };
+            quote! { #label unsafe { #value } }
+        });
+        let result = match &variant.fields {
+            Fields::Unit => quote! {},
+            Fields::Named(_) => quote! { { #(#fields),* } },
+            Fields::Unnamed(_) => quote! { ( #(#fields),* ) },
+        };
+        quote! {
+            #tag::#name => {
+                #prepare
+                #ref_ident::#name #result
+            }
+        }
+    });
     quote! {
-        impl<#generic_params> #self_ident<#generic_args>
-        #where_clause
-        {
-            pub fn #ref_method_name(& #mut_ self) -> #ref_ident<'_, #generic_args> {
-                match self.storage.tag() {
-                    #match_body
-                }
+        impl #params #self_ident #args #where_clause {
+            pub fn #method(& #mut_ self) -> #ref_ident #ref_args {
+                match #storage::Storage::tag(&self.storage) { #(#variants),* }
             }
         }
     }
@@ -259,14 +177,7 @@ pub fn ref_struct(ctx: &Context, input: &DeriveInput) -> TokenStream {
 }
 
 pub fn ref_impl(ctx: &Context, input: &DeriveInput) -> TokenStream {
-    gen_ref_impl(
-        ctx,
-        input,
-        false,
-        ctx.idents.ref_.as_ref().unwrap(),
-        quote! { as_ref },
-        quote! { UncheckedRefData },
-    )
+    gen_ref_impl(ctx, input, false, ctx.idents.ref_.as_ref().unwrap(), format_ident!("as_ref"))
 }
 
 pub fn mut_struct(ctx: &Context, input: &DeriveInput) -> TokenStream {
@@ -274,12 +185,5 @@ pub fn mut_struct(ctx: &Context, input: &DeriveInput) -> TokenStream {
 }
 
 pub fn mut_impl(ctx: &Context, input: &DeriveInput) -> TokenStream {
-    gen_ref_impl(
-        ctx,
-        input,
-        true,
-        ctx.idents.mut_.as_ref().unwrap(),
-        quote! { as_mut },
-        quote! { UncheckedMutData },
-    )
+    gen_ref_impl(ctx, input, true, ctx.idents.mut_.as_ref().unwrap(), format_ident!("as_mut"))
 }

@@ -37,3 +37,19 @@ fn borrow_and_construct_numbers_from_bytes() {
     assert_eq!(*le::U32::from_bytes(&bytes).unwrap(), le::U32::from_array(bytes));
     assert_eq!(*le::F32::from_bytes(&bytes).unwrap(), le::F32::from_array(bytes));
 }
+
+#[test]
+fn wire_lengths_are_checked_in_both_directions() {
+    use stavec::traits::Length;
+    assert_eq!(crate::be::U16::from_usize(256).unwrap().to_array(), [1, 0]);
+    assert!(le::U16::from_usize(65536).is_none());
+    assert_eq!(crate::be::U64::MAX.to_usize(), usize::try_from(u64::MAX).ok());
+
+    let mut buffer = [0; 11];
+    let vec = FlatVec::<u8, crate::be::U64>::default_in_place_bytes(&mut buffer).unwrap();
+    assert_eq!(vec.capacity(), 3);
+    vec.push(7).unwrap();
+    assert_eq!(vec.used_bytes(), [0, 0, 0, 0, 0, 0, 0, 1, 7]);
+    buffer[..8].fill(0xff);
+    assert!(FlatVec::<u8, crate::be::U64>::validate(&buffer).is_err());
+}

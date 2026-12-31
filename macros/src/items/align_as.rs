@@ -1,13 +1,13 @@
-use crate::{utils::FieldIter, Context};
+use crate::Context;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput};
 
 pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
-    pub fn collect_fields<I: FieldIter>(fields: &I) -> TokenStream {
+    fn collect_fields(fields: &syn::Fields) -> TokenStream {
         fields.iter().fold(quote! {}, |a, f| {
             let ty = &f.ty;
-            quote! { #a <#ty as ::flatty::traits::FlatUnsized>::AlignAs, }
+            quote! { #a [<#ty as ::flatty::traits::FlatLayout>::AlignAs; 0], }
         })
     }
 

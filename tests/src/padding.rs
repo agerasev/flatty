@@ -1,5 +1,5 @@
 use core::mem::{align_of, size_of, MaybeUninit};
-use flatty::{error::ErrorKind, flat, prelude::*, wire::Bool, AlignedBytes, FlatString, FlatVec, FlatWrap};
+use flatty::{error::ErrorKind, flat, prelude::*, wire::Bool, Aligned, FlatString, FlatVec, FlatWrap};
 
 #[flat]
 #[derive(Debug)]
@@ -13,7 +13,7 @@ struct Padded {
 fn validate_skips_internal_and_trailing_padding() {
     // At alignment two, bytes 1 and 5 are padding. Leave them uninitialized.
     assert_eq!(size_of::<Padded>(), 6);
-    let mut storage = AlignedBytes::new(Padded::SIZE, Padded::ALIGN);
+    let mut storage = Aligned::new(core::mem::size_of::<Padded>(), Padded::ALIGN);
     storage[0].write(1);
     storage[2].write(7);
     storage[3].write(8);
@@ -27,7 +27,7 @@ fn validate_skips_internal_and_trailing_padding() {
         n: 9,
         last: Bool::True,
     };
-    let mut copy = AlignedBytes::new(Padded::SIZE, Padded::ALIGN);
+    let mut copy = Aligned::new(core::mem::size_of::<Padded>(), Padded::ALIGN);
     copy.copy_from_slice(p.as_uninit_bytes());
     let copied = unsafe { Padded::from_uninit_bytes(&copy) }.unwrap();
     assert_eq!(copied.n, 9);
@@ -36,7 +36,7 @@ fn validate_skips_internal_and_trailing_padding() {
     // Invalid initialized data must be rejected at the same field by both APIs.
     copy[4].write(2);
     let err = unsafe { Padded::validate_uninit(&copy) }.unwrap_err();
-    let initialized = AlignedBytes::from_slice(&[0, 0xff, 0, 0, 2, 0xff], Padded::ALIGN);
+    let initialized = Aligned::from_slice(&[0, 0xff, 0, 0, 2, 0xff], Padded::ALIGN);
     assert_eq!(err, Padded::validate(&initialized).unwrap_err());
     assert_eq!((err.kind, err.pos), (ErrorKind::InvalidData, 4));
 }
@@ -44,7 +44,7 @@ fn validate_skips_internal_and_trailing_padding() {
 #[test]
 fn nested_padded_values_in_vector() {
     type Items = FlatVec<[Padded; 2], u8>;
-    let mut storage = AlignedBytes::new(Items::MIN_SIZE + 2 * Padded::SIZE, Items::ALIGN);
+    let mut storage = Aligned::new(Items::MIN_SIZE + 2 * core::mem::size_of::<Padded>(), Items::ALIGN);
     let items = Items::default_in_place(&mut storage).unwrap();
     let item = || Padded {
         first: Bool::False,
@@ -66,7 +66,7 @@ enum Message {
 
 #[test]
 fn validation_ignores_inactive_variant() {
-    let mut storage = AlignedBytes::new(Message::SIZE, Message::ALIGN);
+    let mut storage = Aligned::new(core::mem::size_of::<Message>(), Message::ALIGN);
     Message::new_in_place(&mut storage, Message::Empty).unwrap();
     // The empty variant requires only the tag.
     assert!(matches!(unsafe { Message::from_uninit_bytes(&storage) }, Ok(Message::Empty)));
@@ -88,19 +88,19 @@ fn validation_ignores_inactive_variant() {
 
 #[test]
 fn aligned_storage_and_empty_slices() {
-    let bytes = AlignedBytes::zeroed(8, 8);
+    let bytes = Aligned::zeroed(8, 8);
     assert_eq!(&*bytes, &[0; 8]);
-    let mut empty = AlignedBytes::new(0, 8);
+    let mut empty = Aligned::new(0, 8);
     assert_eq!(empty.as_ptr().align_offset(8), 0);
     <()>::new_in_place(&mut empty, ()).unwrap();
-    let init = AlignedBytes::from_slice(&[], 8);
+    let init = Aligned::from_slice(&[], 8);
     assert!(init.is_empty());
     assert_eq!(init.as_ptr().align_offset(8), 0);
 }
 
 #[test]
 fn check_layout_before_validation() {
-    let mut storage = AlignedBytes::zeroed(Padded::SIZE + 1, align_of::<Padded>());
+    let mut storage = Aligned::zeroed(core::mem::size_of::<Padded>() + 1, align_of::<Padded>());
     storage[0] = 2;
     for (bytes, expected) in [
         (&storage[1..], ErrorKind::BadAlign),
@@ -143,7 +143,7 @@ fn portable_mutation_and_failed_emplacement() {
 #[test]
 fn initialized_spare_slots_survive_transfers() {
     let mut portable = FlatWrap::<FlatVec<u8, u8>, _>::new_in_place_bytes(vec![9; 4], flatty::vec::Empty).unwrap();
-    let mut storage = AlignedBytes::new(4, 2);
+    let mut storage = Aligned::new(4, 2);
     let native = FlatVec::<u8, u16>::default_in_place(&mut storage).unwrap();
     core::mem::swap(
         &mut portable.free_space_as_mut_slice()[0],
@@ -155,7 +155,7 @@ fn initialized_spare_slots_survive_transfers() {
 #[test]
 fn vector_round_trip_preserves_capacity_with_trailing_padding() {
     type Items = FlatVec<[u8; 3], u32>;
-    let mut storage = AlignedBytes::new(8, Items::ALIGN);
+    let mut storage = Aligned::new(8, Items::ALIGN);
     let items = Items::default_in_place(&mut storage).unwrap();
     items.push([1, 2, 3]).unwrap();
     let raw = items.as_uninit_bytes();

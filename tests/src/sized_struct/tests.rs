@@ -3,11 +3,11 @@ macro_rules! generate_tests {
         mod tests {
             use super::SizedStruct;
             use core::mem::{align_of, size_of};
-            use flatty::{prelude::*, AlignedBytes};
+            use flatty::{prelude::*, Aligned};
 
             #[test]
             fn init() {
-                let mut m = AlignedBytes::new(16 + 8 * 4, 8);
+                let mut m = Aligned::new(16 + 8 * 4, 8);
                 let ss = SizedStruct::new_in_place(
                     &mut m,
                     SizedStruct {
@@ -27,7 +27,7 @@ macro_rules! generate_tests {
 
             #[test]
             fn default() {
-                let mut m = AlignedBytes::new(16 + 8 * 4, 8);
+                let mut m = Aligned::new(16 + 8 * 4, 8);
                 let ss = SizedStruct::default_in_place(&mut m).unwrap();
 
                 assert_eq!(ss.a, u8::default());
@@ -42,7 +42,7 @@ macro_rules! generate_tests {
                     a.extend_from_slice(&[i + 1, 0, 0, 0, 0, 0, 0, 0]);
                     a
                 });
-                let m = AlignedBytes::from_slice(&um, 8);
+                let m = Aligned::from_slice(&um, 8);
                 let ss = SizedStruct::from_bytes(&m).unwrap();
 
                 assert_eq!(ss.a, 0x12);
@@ -53,12 +53,12 @@ macro_rules! generate_tests {
 
             #[test]
             fn layout() {
-                let mut m = AlignedBytes::new(16 + 8 * 4, 8);
+                let mut m = Aligned::new(16 + 8 * 4, 8);
                 let ss = SizedStruct::default_in_place(&mut m).unwrap();
 
-                assert_eq!(align_of::<SizedStruct>(), <SizedStruct as FlatBase>::ALIGN);
-                assert_eq!(size_of::<SizedStruct>(), <SizedStruct as FlatSized>::SIZE);
-                assert_eq!(<SizedStruct as FlatSized>::SIZE, ss.size());
+                assert_eq!(align_of::<SizedStruct>(), <SizedStruct as FlatLayout>::ALIGN);
+                assert_eq!(size_of::<SizedStruct>(), <SizedStruct as FlatLayout>::MIN_SIZE);
+                assert_eq!(<SizedStruct as FlatLayout>::MIN_SIZE, ss.size());
             }
         }
     };

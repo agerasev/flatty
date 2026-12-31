@@ -15,4 +15,5 @@ pub struct Context {
     pub info: Info,
     pub idents: AssocIdents,
     pub c_like_enum: Option<bool>,
+    pub default_variant: Option<usize>,
 }

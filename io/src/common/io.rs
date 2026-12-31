@@ -1,17 +1,17 @@
 #![allow(dead_code)]
 
-use flatty::AlignedBytes;
+use flatty::Aligned;
 use std::ops::{Deref, DerefMut, Range};
 
 pub(crate) struct Buffer {
-    data: AlignedBytes<u8>,
+    data: Aligned<u8>,
     window: Range<usize>,
 }
 
 impl Buffer {
     pub(crate) fn new(capacity: usize, align: usize) -> Self {
         Self {
-            data: AlignedBytes::zeroed(capacity, align),
+            data: Aligned::zeroed(capacity, align),
             window: 0..0,
         }
     }

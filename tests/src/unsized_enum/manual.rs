@@ -1,17 +1,13 @@
 use super::tests::generate_tests;
-use core::mem::align_of;
-use core::mem::MaybeUninit;
+use core::{alloc::Layout, mem::MaybeUninit};
 use flatty::{
-    emplacer::{Emplacer, NeverEmplacer},
     error::{Error, ErrorKind},
     prelude::*,
     utils::{
-        ceil_mul, floor_mul,
-        iter::{self, prelude::*},
-        mem::{set_slice_ptr_len, slice_ptr_len},
-        min,
+        floor_mul,
+        layout::{tail, Fields},
     },
-    FlatVec,
+    Emplacer, FlatVec,
 };
 
 #[repr(C)]
@@ -65,7 +61,7 @@ enum UnsizedEnumMut<'a> {
 }
 
 #[repr(C)]
-struct UnsizedEnumAlignAs(u8, u8, u16, u32, <FlatVec<u8, u16> as FlatUnsized>::AlignAs);
+struct UnsizedEnumAlignAs(u8, u8, u16, u32, <FlatVec<u8, u16> as FlatLayout>::AlignAs);
 
 unsafe impl Send for UnsizedEnum {}
 unsafe impl Sync for UnsizedEnum {}
@@ -89,19 +85,19 @@ struct UnsizedEnumInitC<CA, CB> {
     pub bytes: CB,
 }
 
-impl From<UnsizedEnumInitA> for UnsizedEnumInit<NeverEmplacer, NeverEmplacer, NeverEmplacer, NeverEmplacer> {
+impl From<UnsizedEnumInitA> for UnsizedEnumInit<!, !, !, !> {
     fn from(_: UnsizedEnumInitA) -> Self {
         Self::A
     }
 }
 
-impl<B0, B1> From<UnsizedEnumInitB<B0, B1>> for UnsizedEnumInit<B0, B1, NeverEmplacer, NeverEmplacer> {
+impl<B0, B1> From<UnsizedEnumInitB<B0, B1>> for UnsizedEnumInit<B0, B1, !, !> {
     fn from(this: UnsizedEnumInitB<B0, B1>) -> Self {
         Self::B(this.0, this.1)
     }
 }
 
-impl<CA, CB> From<UnsizedEnumInitC<CA, CB>> for UnsizedEnumInit<NeverEmplacer, NeverEmplacer, CA, CB> {
+impl<CA, CB> From<UnsizedEnumInitC<CA, CB>> for UnsizedEnumInit<!, !, CA, CB> {
     fn from(this: UnsizedEnumInitC<CA, CB>) -> Self {
         Self::C {
             offset: this.offset,
@@ -154,30 +150,28 @@ where
     CB: Emplacer<FlatVec<u8, u16>>,
 {
     unsafe fn emplace_unchecked(self, __bytes: &mut [MaybeUninit<u8>]) -> Result<&mut UnsizedEnum, Error> {
+        let len = floor_mul(__bytes.len(), UnsizedEnum::ALIGN);
+        let __bytes = &mut __bytes[..len];
         self.tag().emplace_unchecked(__bytes)?;
+        let payload = &mut __bytes[UnsizedEnum::DATA_OFFSET..];
         match self {
             Self::A => (),
             Self::B(b0, b1) => {
-                let iter = iter::BytesMutIter::new(
-                    unsafe { __bytes.get_unchecked_mut(UnsizedEnum::DATA_OFFSET..) },
-                    iter::type_list!(u8, u16),
-                )
-                .map_err(|e| e.offset(UnsizedEnum::DATA_OFFSET))?;
-                let (iter, u0) = iter.next();
-                b0.emplace_unchecked(u0)?;
-                let u1 = iter.finalize();
-                b1.emplace_unchecked(u1)?;
+                let layout = UnsizedEnum::B_FIELDS;
+                layout.check_len(payload.len(), UnsizedEnum::DATA_OFFSET)?;
+                let [x, y] = layout.split_mut(payload);
+                b0.emplace_unchecked(x).map_err(|e| e.offset(UnsizedEnum::DATA_OFFSET))?;
+                b1.emplace_unchecked(y)
+                    .map_err(|e| e.offset(UnsizedEnum::DATA_OFFSET + layout.offsets[1]))?;
             }
             Self::C { offset, bytes } => {
-                let iter = iter::BytesMutIter::new(
-                    unsafe { __bytes.get_unchecked_mut(UnsizedEnum::DATA_OFFSET..) },
-                    iter::type_list!(u32, FlatVec<u8, u16>),
-                )
-                .map_err(|e| e.offset(UnsizedEnum::DATA_OFFSET))?;
-                let (iter, __u_offset) = iter.next();
-                offset.emplace_unchecked(__u_offset)?;
-                let __u_bytes = iter.finalize();
-                bytes.emplace_unchecked(__u_bytes)?;
+                let layout = UnsizedEnum::C_FIELDS;
+                layout.check_len(payload.len(), UnsizedEnum::DATA_OFFSET)?;
+                let [x, y] = layout.split_mut(payload);
+                offset.emplace_unchecked(x).map_err(|e| e.offset(UnsizedEnum::DATA_OFFSET))?;
+                bytes
+                    .emplace_unchecked(y)
+                    .map_err(|e| e.offset(UnsizedEnum::DATA_OFFSET + layout.offsets[1]))?;
             }
         }
         Ok(unsafe { UnsizedEnum::from_mut_uninit_bytes_unchecked(__bytes) })
@@ -185,17 +179,9 @@ where
 }
 
 impl UnsizedEnum {
-    const DATA_OFFSET: usize = ceil_mul(u8::SIZE, Self::ALIGN);
-    const LAST_FIELD_OFFSETS: [usize; 3] = [
-        0,
-        ceil_mul(iter::fold_size!(0; u8), u16::ALIGN),
-        ceil_mul(iter::fold_size!(0; u32), FlatVec::<u8, u16>::ALIGN),
-    ];
-    const DATA_MIN_SIZES: [usize; 3] = [
-        0,
-        ceil_mul(Self::LAST_FIELD_OFFSETS[1] + u16::MIN_SIZE, Self::ALIGN),
-        ceil_mul(Self::LAST_FIELD_OFFSETS[2] + FlatVec::<u8, u16>::MIN_SIZE, Self::ALIGN),
-    ];
+    const DATA_OFFSET: usize = size_of::<UnsizedEnumTag>().next_multiple_of(Self::ALIGN);
+    const B_FIELDS: Fields<2> = Fields::new([Layout::new::<u8>(), Layout::new::<u16>()]);
+    const C_FIELDS: Fields<2> = Fields::new([Layout::new::<u32>(), tail::<FlatVec<u8, u16>>()]);
 
     pub fn tag(&self) -> UnsizedEnumTag {
         self.tag
@@ -205,105 +191,79 @@ impl UnsizedEnum {
         match self.tag {
             UnsizedEnumTag::A => UnsizedEnumRef::A,
             UnsizedEnumTag::B => {
-                let iter = unsafe {
-                    iter::RefIter::new_unchecked(iter::UncheckedRefData::new(&self.data), iter::type_list!(u8, u16))
-                };
-                let (iter, b0) = iter.next();
-                let b1 = iter.finalize();
-                UnsizedEnumRef::B(b0, b1)
+                let (x, y) = self.data.split_at(Self::B_FIELDS.offsets[1]);
+                unsafe { UnsizedEnumRef::B(u8::from_uninit_bytes_unchecked(x), u16::from_uninit_bytes_unchecked(y)) }
             }
             UnsizedEnumTag::C => {
-                let iter = unsafe {
-                    iter::RefIter::new_unchecked(
-                        iter::UncheckedRefData::new(&self.data),
-                        iter::type_list!(u32, FlatVec<u8, u16>),
-                    )
-                };
-                let (iter, offset) = iter.next();
-                let bytes = iter.finalize();
-                UnsizedEnumRef::C { offset, bytes }
+                let (x, y) = self.data.split_at(Self::C_FIELDS.offsets[1]);
+                unsafe {
+                    UnsizedEnumRef::C {
+                        offset: u32::from_uninit_bytes_unchecked(x),
+                        bytes: FlatVec::from_uninit_bytes_unchecked(y),
+                    }
+                }
             }
         }
     }
+
     pub fn as_mut(&mut self) -> UnsizedEnumMut<'_> {
         match self.tag {
             UnsizedEnumTag::A => UnsizedEnumMut::A,
             UnsizedEnumTag::B => {
-                let iter = unsafe {
-                    iter::MutIter::new_unchecked(iter::UncheckedMutData::new(&mut self.data), iter::type_list!(u8, u16))
-                };
-                let (iter, b0) = iter.next();
-                let b1 = iter.finalize();
-                UnsizedEnumMut::B(b0, b1)
+                let [x, y] = Self::B_FIELDS.split_mut(&mut self.data);
+                unsafe {
+                    UnsizedEnumMut::B(
+                        u8::from_mut_uninit_bytes_unchecked(x),
+                        u16::from_mut_uninit_bytes_unchecked(y),
+                    )
+                }
             }
             UnsizedEnumTag::C => {
-                let iter = unsafe {
-                    iter::MutIter::new_unchecked(
-                        iter::UncheckedMutData::new(&mut self.data),
-                        iter::type_list!(u32, FlatVec<u8, u16>),
-                    )
-                };
-                let (iter, offset) = iter.next();
-                let bytes = iter.finalize();
-                UnsizedEnumMut::C { offset, bytes }
+                let [x, y] = Self::C_FIELDS.split_mut(&mut self.data);
+                unsafe {
+                    UnsizedEnumMut::C {
+                        offset: u32::from_mut_uninit_bytes_unchecked(x),
+                        bytes: FlatVec::from_mut_uninit_bytes_unchecked(y),
+                    }
+                }
             }
         }
     }
 }
 
-unsafe impl FlatBase for UnsizedEnum {
-    const ALIGN: usize = align_of::<UnsizedEnumAlignAs>();
-    const MIN_SIZE: usize =
-        Self::DATA_OFFSET + min(Self::DATA_MIN_SIZES[0], min(Self::DATA_MIN_SIZES[1], Self::DATA_MIN_SIZES[2]));
+unsafe impl FlatLayout for UnsizedEnum {
+    type AlignAs = UnsizedEnumAlignAs;
+    const MIN_SIZE: usize = Self::DATA_OFFSET;
 
     fn size(&self) -> usize {
-        ceil_mul(
-            Self::DATA_OFFSET
-                + match self.tag {
-                    UnsizedEnumTag::A => 0,
-                    UnsizedEnumTag::B => unsafe {
-                        iter::BytesIter::new_unchecked(&self.data, iter::type_list!(u8, u16)).fold_size(0)
-                    },
-                    UnsizedEnumTag::C => unsafe {
-                        iter::BytesIter::new_unchecked(&self.data, iter::type_list!(u32, FlatVec<u8, u16>)).fold_size(0)
-                    },
-                },
-            Self::ALIGN,
-        )
+        let payload = match self.as_ref() {
+            UnsizedEnumRef::A => 0,
+            UnsizedEnumRef::B(..) => Self::B_FIELDS.min_size,
+            UnsizedEnumRef::C { bytes, .. } => Self::C_FIELDS.offsets[1] + bytes.size(),
+        };
+        (Self::DATA_OFFSET + payload).next_multiple_of(Self::ALIGN)
     }
-}
 
-unsafe impl FlatUnsized for UnsizedEnum {
-    type AlignAs = UnsizedEnumAlignAs;
-
-    unsafe fn ptr_from_bytes(__bytes: *mut [u8]) -> *mut Self {
-        set_slice_ptr_len(__bytes, floor_mul(slice_ptr_len(__bytes) - Self::DATA_OFFSET, Self::ALIGN)) as *mut Self
-    }
-    unsafe fn ptr_to_bytes(this: *mut Self) -> *mut [u8] {
-        let __bytes = this as *mut [u8];
-        set_slice_ptr_len(__bytes, Self::DATA_OFFSET + slice_ptr_len(__bytes))
+    unsafe fn ptr_from_bytes(bytes: *mut [u8]) -> *mut Self {
+        let len = floor_mul(bytes.len() - Self::DATA_OFFSET, Self::ALIGN);
+        bytes.cast::<u8>().cast_slice(len) as *mut Self
     }
 }
 
 unsafe impl FlatValidate for UnsizedEnum {
-    unsafe fn validate_unchecked(__bytes: &[MaybeUninit<u8>]) -> Result<(), Error> {
-        UnsizedEnumTag::validate_unchecked(__bytes)?;
-        let tag = UnsizedEnumTag::from_uninit_bytes_unchecked(__bytes);
-        let __bytes = unsafe { __bytes.get_unchecked(Self::DATA_OFFSET..) };
-        if __bytes.len() < Self::DATA_MIN_SIZES[*tag as usize] {
-            return Err(Error {
-                kind: ErrorKind::InsufficientSize,
-                pos: Self::DATA_OFFSET,
-            });
-        }
+    unsafe fn validate_unchecked(bytes: &[MaybeUninit<u8>]) -> Result<(), Error> {
+        UnsizedEnumTag::validate_unchecked(bytes)?;
+        let tag = UnsizedEnumTag::from_uninit_bytes_unchecked(bytes);
+        let data = &bytes[Self::DATA_OFFSET..floor_mul(bytes.len(), Self::ALIGN)];
         match tag {
             UnsizedEnumTag::A => Ok(()),
-            UnsizedEnumTag::B => unsafe { iter::BytesIter::new_unchecked(__bytes, iter::type_list!(u8, u16)).validate_all() },
-            UnsizedEnumTag::C => unsafe {
-                iter::BytesIter::new_unchecked(__bytes, iter::type_list!(u32, FlatVec<u8, u16>)).validate_all()
-            },
+            UnsizedEnumTag::B => Self::B_FIELDS.check_len(data.len(), Self::DATA_OFFSET),
+            UnsizedEnumTag::C => {
+                Self::C_FIELDS.check_len(data.len(), Self::DATA_OFFSET)?;
+                let offset = Self::C_FIELDS.offsets[1];
+                FlatVec::<u8, u16>::validate_unchecked(&data[offset..]).map_err(|e| e.offset(Self::DATA_OFFSET + offset))
+            }
         }
-        .map_err(|e| e.offset(Self::DATA_OFFSET))
     }
 }
 

@@ -8,12 +8,12 @@ use info::Info;
 
 use proc_macro::TokenStream;
 use proc_macro2::Span;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::{ext::IdentExt, parse_macro_input, Attribute, Data, DeriveInput, Error, Ident};
 
 // The generated validators and pointer casts rely on the exact definition seen
 // here, including the field order and the sequence of discriminants.
-fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<()> {
+fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> {
     fn check_attrs(attrs: &[Attribute]) -> syn::Result<()> {
         for attr in attrs {
             if let Some(name) = attr.path.get_ident() {
@@ -30,13 +30,23 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<()> {
     }
 
     check_attrs(&input.attrs)?;
+    let mut default = None;
     match &input.data {
         Data::Struct(data) => {
+            if let Some(tag) = &info.tag_type {
+                return Err(Error::new_spanned(tag, "tag_type requires an enum"));
+            }
+            if !info.sized && data.fields.is_empty() {
+                return Err(Error::new_spanned(&input.ident, "an unsized struct needs a trailing field"));
+            }
             for field in &data.fields {
                 check_attrs(&field.attrs)?;
             }
         }
         Data::Enum(data) => {
+            if !info.sized && items::enum_::is_c_like(input) {
+                return Err(Error::new_spanned(&input.ident, "an unsized enum needs a payload variant"));
+            }
             if let Some(tag) = &info.tag_type {
                 if !matches!(tag.to_string().as_str(), "u8" | "u16" | "u32") {
                     return Err(Error::new_spanned(tag, "expected u8, u16 or u32"));
@@ -51,8 +61,15 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<()> {
                     "cannot prove that every variant of a generic sized enum initializes all bytes",
                 ));
             }
-            for variant in &data.variants {
+            for (index, variant) in data.variants.iter().enumerate() {
                 check_attrs(&variant.attrs)?;
+                if !info.sized && info.default {
+                    for attr in variant.attrs.iter().filter(|a| a.path.is_ident("default")) {
+                        if default.replace(index).is_some() {
+                            return Err(Error::new_spanned(attr, "only one #[default] variant is allowed"));
+                        }
+                    }
+                }
                 if let Some((_, value)) = &variant.discriminant {
                     return Err(Error::new_spanned(value, "#[flat] requires implicit discriminants"));
                 }
@@ -60,10 +77,16 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<()> {
                     check_attrs(&field.attrs)?;
                 }
             }
+            if !info.sized && info.default && default.is_none() {
+                return Err(Error::new_spanned(
+                    &input.ident,
+                    "default = true requires a #[default] variant",
+                ));
+            }
         }
         Data::Union(_) => return Err(Error::new_spanned(input, "#[flat] does not support unions")),
     }
-    Ok(())
+    Ok(default)
 }
 
 /// Attribute macro that creates a flat type from `struct` or `enum` declaration.
@@ -106,16 +129,16 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
         info: parse_macro_input!(attr as Info),
         idents: AssocIdents::default(),
         c_like_enum: None,
+        default_variant: None,
     };
     let input = parse_macro_input!(item as DeriveInput);
-    if let Err(error) = check_layout(&ctx.info, &input) {
-        return error.into_compile_error().into();
-    }
+    ctx.default_variant = match check_layout(&ctx.info, &input) {
+        Ok(default) => default,
+        Err(error) => return error.into_compile_error().into(),
+    };
 
     match &input.data {
-        Data::Struct(_) => {
-            assert!(ctx.info.tag_type.is_none(), "`tag_type` is not allowed for `struct`",);
-        }
+        Data::Struct(_) => {}
         Data::Enum(_) => {
             if ctx.info.tag_type.is_none() {
                 ctx.info.tag_type = Some(Ident::new("u8", Span::call_site()));
@@ -125,18 +148,18 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
                 ctx.idents.tag = Some(input.ident.clone());
             } else {
                 ctx.c_like_enum = Some(false);
-                ctx.idents.tag = Some(Ident::new(&format!("{}Tag", input.ident), input.ident.span()));
+                ctx.idents.tag = Some(format_ident!("{}Tag", input.ident));
             };
             if !ctx.info.sized {
-                ctx.idents.ref_ = Some(Ident::new(&format!("{}Ref", input.ident), input.ident.span()));
-                ctx.idents.mut_ = Some(Ident::new(&format!("{}Mut", input.ident), input.ident.span()));
+                ctx.idents.ref_ = Some(format_ident!("{}Ref", input.ident));
+                ctx.idents.mut_ = Some(format_ident!("{}Mut", input.ident));
             }
         }
         Data::Union(_) => unimplemented!(),
     };
     if !ctx.info.sized {
-        ctx.idents.align_as = Some(Ident::new(&format!("{}AlignAs", input.ident), input.ident.span()));
-        ctx.idents.init = Some(Ident::new(&format!("{}Init", input.ident), input.ident.span()));
+        ctx.idents.align_as = Some(format_ident!("{}AlignAs", input.ident));
+        ctx.idents.init = Some(format_ident!("{}Init", input.ident));
     }
 
     let specific = match &input.data {
@@ -160,7 +183,6 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
                 let init_impl = items::init::impl_(&ctx, &input);
 
                 let base_impl = items::base::impl_(&ctx, &input);
-                let unsized_impl = items::unsized_::impl_(&ctx, &input);
                 let default_impl = if ctx.info.default {
                     items::init::impl_default(&ctx, &input)
                 } else {
@@ -177,7 +199,6 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
                     #init_impl
 
                     #base_impl
-                    #unsized_impl
                     #default_impl
                 }
             }
@@ -204,8 +225,6 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
                     #tag_struct
                 }
             } else {
-                assert!(!ctx.c_like_enum.unwrap(), "C-like enums cannot be unsized");
-
                 let struct_ = items::unsized_enum::struct_(&ctx, &input);
                 let align_as_struct = items::align_as::struct_(&ctx, &input);
                 let tag_struct = items::tag::struct_(&ctx, &input, false);
@@ -219,7 +238,6 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
                 let init_impl = items::init::impl_(&ctx, &input);
 
                 let base_impl = items::base::impl_(&ctx, &input);
-                let unsized_impl = items::unsized_::impl_(&ctx, &input);
                 let default_impl = if ctx.info.default {
                     items::init::impl_default(&ctx, &input)
                 } else {
@@ -241,7 +259,6 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
                     #init_impl
 
                     #base_impl
-                    #unsized_impl
                     #default_impl
                 }
             }
@@ -262,4 +279,79 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
         #flat_impl
         #marker_impls
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syn::parse_quote;
+
+    #[test]
+    fn diagnose_invalid_shapes_before_generating_layouts() {
+        let unsized_info: Info = parse_quote!(sized = false);
+        let tag_info: Info = parse_quote!(tag_type = "u16");
+        for (info, item, expected) in [
+            (
+                &tag_info,
+                parse_quote!(
+                    struct S(u8);
+                ),
+                "tag_type requires an enum",
+            ),
+            (
+                &unsized_info,
+                parse_quote!(
+                    struct Empty;
+                ),
+                "an unsized struct needs a trailing field",
+            ),
+            (
+                &unsized_info,
+                parse_quote!(
+                    enum E {
+                        A,
+                        B,
+                    }
+                ),
+                "an unsized enum needs a payload variant",
+            ),
+        ] {
+            assert_eq!(check_layout(info, &item).unwrap_err().to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn require_one_default_variant_for_unsized_enum_defaults() {
+        let info: Info = parse_quote!(sized = false, default = true);
+        let missing = parse_quote!(
+            enum E {
+                A,
+                B(u8),
+            }
+        );
+        let duplicate = parse_quote!(
+            enum E {
+                #[default]
+                A,
+                #[default]
+                B(u8),
+            }
+        );
+        let valid = parse_quote!(
+            enum E {
+                A,
+                #[default]
+                B(u8),
+            }
+        );
+        assert_eq!(
+            check_layout(&info, &missing).unwrap_err().to_string(),
+            "default = true requires a #[default] variant"
+        );
+        assert_eq!(
+            check_layout(&info, &duplicate).unwrap_err().to_string(),
+            "only one #[default] variant is allowed"
+        );
+        assert_eq!(check_layout(&info, &valid).unwrap(), Some(1));
+    }
 }

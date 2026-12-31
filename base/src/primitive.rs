@@ -1,8 +1,11 @@
 use crate::{
     error::Error,
-    traits::{AsBytes, Flat, FlatSized, FlatValidate, Portable, Unaligned},
+    traits::{AsBytes, Flat, FlatValidate, Portable, Unaligned},
 };
-use core::{marker::PhantomData, mem::MaybeUninit};
+use core::{
+    marker::PhantomData,
+    mem::{size_of, MaybeUninit},
+};
 
 /// Macro for implementing [`Flat`] for primitive types.
 ///
@@ -55,8 +58,8 @@ unsafe impl<T: ?Sized> Portable for PhantomData<T> {}
 unsafe impl<T: Flat, const N: usize> FlatValidate for [T; N] {
     unsafe fn validate_unchecked(bytes: &[MaybeUninit<u8>]) -> Result<(), Error> {
         for i in 0..N {
-            let start = i * T::SIZE;
-            unsafe { T::validate_unchecked(&bytes[start..start + T::SIZE]) }.map_err(|e| e.offset(start))?;
+            let start = i * size_of::<T>();
+            unsafe { T::validate_unchecked(&bytes[start..start + size_of::<T>()]) }.map_err(|e| e.offset(start))?;
         }
         Ok(())
     }

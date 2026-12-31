@@ -1,7 +1,9 @@
 #[cfg(feature = "alloc")]
-use crate::bytes::AlignedBytes;
+use crate::bytes::Aligned;
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+use alloc::sync::Arc;
 #[cfg(feature = "alloc")]
-use alloc::{boxed::Box, rc::Rc, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, rc::Rc, vec::Vec};
 use core::{
     cell::{Ref, RefMut},
     marker::PhantomData,
@@ -134,22 +136,22 @@ unsafe impl<T: ?Sized> TrustedRef for RefMut<'_, T> {}
 unsafe impl<T: ?Sized> TrustedRef for Box<T> {}
 #[cfg(feature = "alloc")]
 unsafe impl<T: ?Sized> TrustedRef for Rc<T> {}
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 unsafe impl<T: ?Sized> TrustedRef for Arc<T> {}
 #[cfg(feature = "alloc")]
 unsafe impl<T> TrustedRef for Vec<T> {}
 #[cfg(feature = "alloc")]
-unsafe impl<T> TrustedRef for AlignedBytes<T> {}
+unsafe impl<T> TrustedRef for Aligned<T> {}
 
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
-    use crate::{bytes::AlignedBytes, vec::FlatVec};
+    use crate::{bytes::Aligned, vec::FlatVec};
     use flatty_base::traits::FlatValidate;
 
     #[test]
     fn initialized_native_storage() {
-        let bytes = AlignedBytes::zeroed(4, 4);
+        let bytes = Aligned::zeroed(4, 4);
         let mut wrap = FlatWrap::<u32, _>::new_in_place_bytes(bytes, 11u32).unwrap();
         *wrap += 1;
         let mut wrap = FlatWrap::<u32, _>::from_wrapped_bytes(wrap.into_inner()).unwrap();
@@ -159,7 +161,7 @@ mod tests {
 
     #[test]
     fn wrapped_vec() {
-        let mut wrap = FlatWrap::<FlatVec<u8, u16>, _>::default_in_place(AlignedBytes::new(2 + 4, 2)).unwrap();
+        let mut wrap = FlatWrap::<FlatVec<u8, u16>, _>::default_in_place(Aligned::new(2 + 4, 2)).unwrap();
 
         assert_eq!(wrap.capacity(), 4);
         assert_eq!(wrap.len(), 0);

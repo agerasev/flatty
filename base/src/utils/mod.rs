@@ -1,14 +1,5 @@
-pub mod iter;
+pub mod layout;
 pub mod mem;
-
-/// `const` version of [`usize::max`].
-pub const fn max(a: usize, b: usize) -> usize {
-    if a >= b {
-        a
-    } else {
-        b
-    }
-}
 
 /// `const` version of [`usize::min`].
 pub const fn min(a: usize, b: usize) -> usize {
@@ -17,11 +8,6 @@ pub const fn min(a: usize, b: usize) -> usize {
     } else {
         b
     }
-}
-
-/// Smallest number that is both greater or equal to `x` and a multiple of `m`.
-pub const fn ceil_mul(x: usize, m: usize) -> usize {
-    x.div_ceil(m) * m
 }
 
 /// Biggest number that is both lower or equal to `x` and a multiple of `m`.

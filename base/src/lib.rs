@@ -1,5 +1,4 @@
 #![no_std]
-#![allow(clippy::missing_safety_doc)]
 
 /// Emplacer-related functionality.
 pub mod emplacer;
@@ -9,7 +8,6 @@ pub mod error;
 mod primitive;
 /// Traits for flat types.
 pub mod traits;
-/// Utility functions used by macros, so they must be publicly available.
-///
-/// *Please, don't use them by yourself because they aren't stable.*
+/// Implementation details shared with the procedural macros.
+#[doc(hidden)]
 pub mod utils;

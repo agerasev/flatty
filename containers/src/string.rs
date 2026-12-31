@@ -1,15 +1,14 @@
 use core::{
     fmt::{self, Display, Formatter, Write},
-    mem::MaybeUninit,
+    mem::{size_of, MaybeUninit},
     ops::{Deref, DerefMut},
-    ptr,
     str::from_utf8,
 };
 use flatty_base::{
     emplacer::Emplacer,
     error::{Error, ErrorKind},
-    traits::{AsBytes, Flat, FlatBase, FlatDefault, FlatSized, FlatUnsized, FlatValidate, Portable, Unaligned},
-    utils::{floor_mul, mem::slice_ptr_len},
+    traits::{AsBytes, Flat, FlatDefault, FlatLayout, FlatValidate, Portable, Unaligned},
+    utils::floor_mul,
 };
 use stavec::GenericString;
 
@@ -37,31 +36,18 @@ impl<L: Flat + Length> DerefMut for FlatString<L> {
     }
 }
 
-trait DataOffset<L: Flat + Length> {
-    const DATA_OFFSET: usize = L::SIZE;
-}
-
-impl<L: Flat + Length> DataOffset<L> for FlatString<L> {}
-
-unsafe impl<L: Flat + Length> FlatBase for FlatString<L> {
-    const ALIGN: usize = L::ALIGN;
-    const MIN_SIZE: usize = Self::DATA_OFFSET;
+unsafe impl<L: Flat + Length> FlatLayout for FlatString<L> {
+    type AlignAs = L;
+    const ALIGN: usize = GenericString::<[u8], L>::ALIGN;
+    const MIN_SIZE: usize = GenericString::<[u8], L>::DATA_OFFSET;
 
     fn size(&self) -> usize {
-        Self::DATA_OFFSET + self.len()
+        Self::MIN_SIZE + self.len()
     }
-}
-
-unsafe impl<L: Flat + Length> FlatUnsized for FlatString<L> {
-    type AlignAs = L;
 
     unsafe fn ptr_from_bytes(bytes: *mut [u8]) -> *mut Self {
-        let meta = floor_mul(slice_ptr_len(bytes) - Self::DATA_OFFSET, Self::ALIGN);
-        ptr::slice_from_raw_parts_mut(bytes as *mut u8, meta) as *mut Self
-    }
-    unsafe fn ptr_to_bytes(this: *mut Self) -> *mut [u8] {
-        let len = Self::DATA_OFFSET + slice_ptr_len(this as *mut [u8]);
-        ptr::slice_from_raw_parts_mut(this as *mut u8, len)
+        let capacity = floor_mul(bytes.len() - Self::MIN_SIZE, Self::ALIGN);
+        unsafe { GenericString::<[u8], L>::ptr_from_raw_parts(bytes.cast(), capacity) as *mut Self }
     }
 }
 
@@ -71,8 +57,8 @@ pub struct FromStr<S: AsRef<str>>(pub S);
 unsafe impl<L: Flat + Length> Emplacer<FlatString<L>> for Empty {
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatString<L>, Error> {
         // The entire tail, including spare capacity, is stored as [u8].
-        bytes[L::SIZE..].fill(MaybeUninit::new(0));
-        unsafe { (bytes.as_mut_ptr() as *mut L).write(L::zero()) };
+        bytes[size_of::<L>()..].fill(MaybeUninit::new(0));
+        unsafe { (bytes.as_mut_ptr() as *mut L).write(L::ZERO) };
         Ok(unsafe { FlatString::from_mut_uninit_bytes_unchecked(bytes) })
     }
 }
@@ -100,20 +86,20 @@ unsafe impl<L: Flat + Length> FlatValidate for FlatString<L> {
     unsafe fn validate_unchecked(bytes: &[MaybeUninit<u8>]) -> Result<(), Error> {
         unsafe { L::validate_unchecked(bytes) }?;
         let len = unsafe { L::from_uninit_bytes_unchecked(bytes) }.to_usize();
-        let data = &bytes[Self::DATA_OFFSET..];
+        let data = &bytes[Self::MIN_SIZE..];
         let Some(len) = len.filter(|&len| len <= floor_mul(data.len(), Self::ALIGN)) else {
             return Err(Error {
                 kind: ErrorKind::InsufficientSize,
-                pos: Self::DATA_OFFSET,
+                pos: Self::MIN_SIZE,
             });
         };
         // Only the occupied UTF-8 bytes need to be inspected.
-        let text = unsafe { core::slice::from_raw_parts(data.as_ptr().cast(), len) };
+        let text = unsafe { data[..len].assume_init_ref() };
         match from_utf8(text) {
             Ok(_) => Ok(()),
             Err(e) => Err(Error {
                 kind: ErrorKind::InvalidData,
-                pos: Self::DATA_OFFSET + e.valid_up_to(),
+                pos: Self::MIN_SIZE + e.valid_up_to(),
             }),
         }
     }
@@ -156,11 +142,11 @@ pub use flat_string;
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
-    use crate::bytes::AlignedBytes;
+    use crate::bytes::Aligned;
 
     #[test]
     fn push_str() {
-        let mut bytes = AlignedBytes::new(4 + 8, 4);
+        let mut bytes = Aligned::new(4 + 8, 4);
         let string = FlatString::<u32>::default_in_place(&mut bytes).unwrap();
         assert_eq!(string.capacity(), 8);
         assert_eq!(string.len(), 0);
@@ -183,13 +169,13 @@ mod tests {
 
     #[test]
     fn eq() {
-        let mut mem_a = AlignedBytes::new(2 + 4, 2);
+        let mut mem_a = Aligned::new(2 + 4, 2);
         let string_a = FlatString::<u16>::new_in_place(&mut mem_a, flat_string!("abcd")).unwrap();
 
-        let mut mem_b = AlignedBytes::new(2 + 4, 2);
+        let mut mem_b = Aligned::new(2 + 4, 2);
         let string_b = FlatString::<u16>::new_in_place(&mut mem_b, flat_string!("abcd")).unwrap();
 
-        let mut mem_c = AlignedBytes::new(2 + 2, 2);
+        let mut mem_c = Aligned::new(2 + 2, 2);
         let string_c = FlatString::<u16>::new_in_place(&mut mem_c, flat_string!("ab")).unwrap();
 
         assert_eq!(string_a, string_b);

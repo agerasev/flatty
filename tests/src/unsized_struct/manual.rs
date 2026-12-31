@@ -1,15 +1,6 @@
 use super::tests::generate_tests;
-use core::mem::align_of;
-use core::mem::MaybeUninit;
-use flatty::{
-    prelude::*,
-    utils::{
-        ceil_mul,
-        iter::{self, prelude::*},
-        mem::{cast_wide_ptr_with_offset, offset_slice_ptr_start},
-    },
-    Emplacer, Error, FlatVec,
-};
+use core::mem::{offset_of, MaybeUninit};
+use flatty::{prelude::*, utils::floor_mul, Emplacer, Error, FlatVec};
 
 #[derive(Debug, PartialEq, Eq)]
 #[repr(C)]
@@ -20,7 +11,7 @@ struct UnsizedStruct {
 }
 
 #[repr(C)]
-struct AlignAs(u8, u16, <FlatVec<u64, u32> as FlatUnsized>::AlignAs);
+struct AlignAs(u8, u16, <FlatVec<u64, u32> as FlatLayout>::AlignAs);
 
 struct UnsizedStructInit<A, B, C> {
     a: A,
@@ -35,55 +26,43 @@ where
     C: Emplacer<FlatVec<u64, u32>>,
 {
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut UnsizedStruct, Error> {
-        let iter = iter::BytesMutIter::new_unchecked(bytes, iter::type_list!(u8, u16, FlatVec<u64, u32>));
-        let (iter, u_a) = iter.next();
-        self.a.emplace_unchecked(u_a)?;
-        let (iter, u_b) = iter.next();
-        self.b.emplace_unchecked(u_b)?;
-        let u_c = iter.finalize();
-        self.c.emplace_unchecked(u_c)?;
+        let len = floor_mul(bytes.len(), UnsizedStruct::ALIGN);
+        let bytes = &mut bytes[..len];
+        let b = offset_of!(UnsizedStruct, b);
+        let c = UnsizedStruct::LAST_FIELD_OFFSET;
+        self.a.emplace_unchecked(&mut bytes[..b])?;
+        self.b.emplace_unchecked(&mut bytes[b..c]).map_err(|e| e.offset(b))?;
+        self.c.emplace_unchecked(&mut bytes[c..]).map_err(|e| e.offset(c))?;
         Ok(unsafe { UnsizedStruct::from_mut_uninit_bytes_unchecked(bytes) })
     }
 }
 
 impl UnsizedStruct {
-    const LAST_FIELD_OFFSET: usize = ceil_mul(iter::fold_size!(0; u8, u16), FlatVec::<u64, u32>::ALIGN);
+    // The surrogate has the exact sized prefix and the same tail alignment.
+    const LAST_FIELD_OFFSET: usize = offset_of!(AlignAs, 2);
 }
 
-unsafe impl FlatBase for UnsizedStruct {
-    const ALIGN: usize = align_of::<AlignAs>();
-    const MIN_SIZE: usize = ceil_mul(iter::fold_min_size!(0; u8, u16, FlatVec<u64, u32>), Self::ALIGN);
+unsafe impl FlatLayout for UnsizedStruct {
+    type AlignAs = AlignAs;
+    const MIN_SIZE: usize = (Self::LAST_FIELD_OFFSET + FlatVec::<u64, u32>::MIN_SIZE).next_multiple_of(Self::ALIGN);
 
     fn size(&self) -> usize {
-        ceil_mul(Self::LAST_FIELD_OFFSET + self.c.size(), Self::ALIGN)
+        (Self::LAST_FIELD_OFFSET + self.c.size()).next_multiple_of(Self::ALIGN)
     }
-}
-
-unsafe impl FlatUnsized for UnsizedStruct {
-    type AlignAs = AlignAs;
 
     unsafe fn ptr_from_bytes(bytes: *mut [u8]) -> *mut Self {
-        cast_wide_ptr_with_offset!(
-            Self,
-            FlatVec::<u64, u32>::ptr_from_bytes(offset_slice_ptr_start(bytes, Self::LAST_FIELD_OFFSET as isize)),
-            -(Self::LAST_FIELD_OFFSET as isize),
-        )
-    }
-    unsafe fn ptr_to_bytes(this: *mut Self) -> *mut [u8] {
-        offset_slice_ptr_start(
-            FlatVec::<u64, u32>::ptr_to_bytes(cast_wide_ptr_with_offset!(
-                FlatVec::<u64, u32>,
-                this,
-                Self::LAST_FIELD_OFFSET as isize
-            )),
-            -(Self::LAST_FIELD_OFFSET as isize),
-        )
+        let offset = Self::LAST_FIELD_OFFSET;
+        let len = floor_mul(bytes.len(), Self::ALIGN);
+        let tail = bytes.cast::<u8>().add(offset).cast_slice(len - offset);
+        FlatVec::<u64, u32>::ptr_from_bytes(tail).byte_sub(offset) as *mut Self
     }
 }
 
 unsafe impl FlatValidate for UnsizedStruct {
     unsafe fn validate_unchecked(bytes: &[MaybeUninit<u8>]) -> Result<(), Error> {
-        unsafe { iter::BytesIter::new_unchecked(bytes, iter::type_list!(u8, u16, FlatVec<u64, u32>)) }.validate_all()
+        let len = floor_mul(bytes.len(), Self::ALIGN);
+        let offset = Self::LAST_FIELD_OFFSET;
+        FlatVec::<u64, u32>::validate_unchecked(&bytes[offset..len]).map_err(|e| e.offset(offset))
     }
 }
 

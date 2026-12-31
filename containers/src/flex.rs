@@ -2,14 +2,13 @@ use crate::{error::EmptyError, vec::Length};
 use core::{
     iter,
     marker::PhantomData,
-    mem::{self, MaybeUninit},
-    ptr,
+    mem::{self, size_of, MaybeUninit},
 };
 use flatty_base::{
     emplacer::Emplacer,
     error::{Error, ErrorKind},
-    traits::{AsBytes, Flat, FlatBase, FlatDefault, FlatSized, FlatUnsized, FlatValidate, Portable, Unaligned},
-    utils::{ceil_mul, floor_mul, max, mem::slice_ptr_len},
+    traits::{AsBytes, Flat, FlatDefault, FlatLayout, FlatValidate, Portable, Unaligned},
+    utils::floor_mul,
 };
 
 /// Growable flat vector of possibly **unsized** items.
@@ -64,7 +63,7 @@ where
     T: Flat + ?Sized,
     L: Flat + Length,
 {
-    const OFFSET_SIZE: usize = ceil_mul(max(L::SIZE, 1), Self::ALIGN);
+    const OFFSET_SIZE: usize = size_of::<L>().next_multiple_of(Self::ALIGN);
 
     pub fn len(&self) -> usize {
         self.iter().count()
@@ -79,9 +78,9 @@ where
             return None;
         }
         let offset = *unsafe { L::from_uninit_bytes_unchecked(data) };
-        if offset == L::zero() {
+        if offset == L::ZERO {
             None
-        } else if offset == L::max_value() {
+        } else if offset == L::MAX {
             Some(data.len())
         } else {
             Some(offset.to_usize().unwrap())
@@ -89,18 +88,17 @@ where
     }
 
     // Locate the terminal zero or the last item, including its offset slot in the used size.
-    fn end(&self) -> (usize, Option<usize>) {
-        let mut pos = 0;
+    fn end_from(&self, mut pos: usize) -> (usize, Option<usize>) {
         loop {
             let data = &self.data[pos..];
             // SAFETY: all nonterminal offsets lead to another valid offset slot.
             let offset = *unsafe { L::from_uninit_bytes_unchecked(data) };
-            if offset == L::zero() {
+            if offset == L::ZERO {
                 return (pos, None);
-            } else if offset == L::max_value() {
+            } else if offset == L::MAX {
                 // SAFETY: a maximum offset identifies a valid item occupying the remaining storage.
                 let item = unsafe { T::from_uninit_bytes_unchecked(&data[Self::OFFSET_SIZE..]) };
-                return (pos, Some(Self::OFFSET_SIZE + ceil_mul(item.size(), Self::ALIGN)));
+                return (pos, Some(Self::OFFSET_SIZE + item.size().next_multiple_of(Self::ALIGN)));
             }
             pos += offset.to_usize().unwrap();
         }
@@ -133,7 +131,7 @@ where
     }
 
     fn encode_offset(len: usize, pos: usize) -> Result<L, Error> {
-        L::from_usize(len).filter(|offset| *offset < L::max_value()).ok_or(Error {
+        L::from_usize(len).filter(|offset| *offset != L::MAX).ok_or(Error {
             kind: ErrorKind::InsufficientSize,
             pos,
         })
@@ -147,32 +145,21 @@ where
     T: Flat + ?Sized,
     L: Flat + Length;
 
-unsafe impl<T, L> FlatBase for FlexVec<T, L>
-where
-    T: Flat + ?Sized,
-    L: Flat + Length,
-{
-    const ALIGN: usize = max(L::ALIGN, T::ALIGN);
-    const MIN_SIZE: usize = Self::OFFSET_SIZE;
-
-    fn size(&self) -> usize {
-        let (pos, last) = self.end();
-        pos + last.unwrap_or(Self::OFFSET_SIZE)
-    }
-}
-
-unsafe impl<T, L> FlatUnsized for FlexVec<T, L>
+unsafe impl<T, L> FlatLayout for FlexVec<T, L>
 where
     T: Flat + ?Sized,
     L: Flat + Length,
 {
     type AlignAs = FlexVecAlignAs<T, L>;
+    const MIN_SIZE: usize = Self::OFFSET_SIZE;
+
+    fn size(&self) -> usize {
+        let (pos, last) = self.end_from(0);
+        pos + last.unwrap_or(Self::OFFSET_SIZE)
+    }
 
     unsafe fn ptr_from_bytes(bytes: *mut [u8]) -> *mut Self {
-        ptr::slice_from_raw_parts_mut(bytes as *mut u8, floor_mul(slice_ptr_len(bytes), Self::ALIGN)) as *mut Self
-    }
-    unsafe fn ptr_to_bytes(this: *mut Self) -> *mut [u8] {
-        ptr::slice_from_raw_parts_mut(this as *mut u8, slice_ptr_len(this as *mut [u8]))
+        bytes.cast::<u8>().cast_slice(floor_mul(bytes.len(), Self::ALIGN)) as *mut Self
     }
 }
 
@@ -209,7 +196,7 @@ where
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlexVec<T, L>, Error> {
         let len = floor_mul(bytes.len(), FlexVec::<T, L>::ALIGN);
         bytes[..len].fill(MaybeUninit::new(0));
-        L::zero().emplace(bytes)?;
+        L::ZERO.emplace(bytes)?;
         Ok(unsafe { FlexVec::from_mut_uninit_bytes_unchecked(bytes) })
     }
 }
@@ -223,28 +210,9 @@ where
 {
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlexVec<T, L>, Error> {
         let vec = unsafe { <Empty as Emplacer<FlexVec<T, L>>>::emplace_unchecked(Empty, bytes) }?;
-        let mut data = &mut vec.data[..];
-        let mut pos = 0;
-        let mut iter = self.iter.peekable();
-        while let Some(emplacer) = iter.next() {
-            let header = FlexVec::<T, L>::OFFSET_SIZE;
-            if data.len() < header {
-                return Err(Error {
-                    kind: ErrorKind::InsufficientSize,
-                    pos,
-                });
-            }
-            let (slot, payload) = data.split_at_mut(header);
-            let item = emplacer.emplace(payload).map_err(|e| e.offset(pos + header))?;
-            if iter.peek().is_none() {
-                L::max_value().emplace(slot)?;
-                break;
-            }
-            let len = ceil_mul(item.size(), FlexVec::<T, L>::ALIGN);
-            let offset = header + len;
-            FlexVec::<T, L>::encode_offset(offset, pos)?.emplace(slot)?;
-            data = &mut payload[len..];
-            pos += offset;
+        let mut appender = vec.appender();
+        for emplacer in self.iter {
+            appender.push(emplacer)?;
         }
         Ok(vec)
     }
@@ -278,11 +246,11 @@ where
                     pos,
                 });
             }
-            let offset = *unsafe { L::from_uninit_bytes(&data[..L::SIZE]) }.map_err(|e| e.offset(pos))?;
-            if offset == L::zero() {
+            let offset = *unsafe { L::from_uninit_bytes(&data[..size_of::<L>()]) }.map_err(|e| e.offset(pos))?;
+            if offset == L::ZERO {
                 return Ok(());
             }
-            let last = offset == L::max_value();
+            let last = offset == L::MAX;
             let len = if last {
                 data.len()
             } else {
@@ -332,12 +300,25 @@ where
     T: Flat + ?Sized,
     L: Flat + Length,
 {
+    /// Reuse the last known offset when appending several items.
+    ///
+    /// The first push scans the existing vector. Later pushes only inspect
+    /// the previous item, whose size may change through the returned borrow.
+    pub fn appender(&mut self) -> Appender<'_, T, L> {
+        Appender { vec: self, pos: 0 }
+    }
+
     /// Append an item using the remaining storage.
     ///
+    /// This scans the vector. Use [`Self::appender`] for repeated appends.
     /// If emplacement fails the existing items remain valid, but the previous
     /// last item may have given up its unused capacity.
     pub fn push<E: Emplacer<T>>(&mut self, emplacer: E) -> Result<&mut T, Error> {
-        let (last_pos, last_len) = self.end();
+        self.push_at(&mut 0, emplacer)
+    }
+
+    fn push_at<E: Emplacer<T>>(&mut self, cursor: &mut usize, emplacer: E) -> Result<&mut T, Error> {
+        let (last_pos, last_len) = self.end_from(*cursor);
         let pos = last_pos + last_len.unwrap_or(0);
         if self.data.len() - pos < Self::OFFSET_SIZE + T::MIN_SIZE {
             return Err(Error {
@@ -351,11 +332,14 @@ where
             let offset = Self::encode_offset(len, last_pos)?;
             // First terminate the existing vector. A failed or panicking emplacer may
             // leave arbitrary bytes in the new payload, so it must be unreachable.
-            L::zero().emplace(slot)?;
+            L::ZERO.emplace(slot)?;
             offset.emplace(&mut prefix[last_pos..])?;
         }
+        // On failure this position remains a terminal zero. On success
+        // it holds the new last item. Both are valid starting points.
+        *cursor = pos;
         let item = emplacer.emplace(payload).map_err(|e| e.offset(pos + Self::OFFSET_SIZE))?;
-        L::max_value().emplace(slot)?;
+        L::MAX.emplace(slot)?;
         Ok(item)
     }
     pub fn push_default(&mut self) -> Result<&mut T, Error>
@@ -382,19 +366,48 @@ where
         if let Some((slot, _)) = self.entries_mut().nth(len) {
             // Flat items have no drop obligations. Leave their storage untouched and
             // keep it out of the preceding item's (possibly initialized) capacity.
-            L::zero().emplace(slot).unwrap();
+            L::ZERO.emplace(slot).unwrap();
         }
     }
 }
 
-/// Creates [`FlexVec`] emplacer from given array of emplacers.
+/// A cursor for appending to a [`FlexVec`] without rescanning its prefix.
+pub struct Appender<'a, T: Flat + ?Sized, L: Flat + Length> {
+    vec: &'a mut FlexVec<T, L>,
+    pos: usize,
+}
+
+impl<T: Flat + ?Sized, L: Flat + Length> Appender<'_, T, L> {
+    /// Append an item. On error the cursor can be reused.
+    pub fn push(&mut self, emplacer: impl Emplacer<T>) -> Result<&mut T, Error> {
+        self.vec.push_at(&mut self.pos, emplacer)
+    }
+
+    /// Append a default item.
+    pub fn push_default(&mut self) -> Result<&mut T, Error>
+    where
+        T: FlatDefault,
+    {
+        self.push(T::default_emplacer())
+    }
+}
+
+/// Creates a [`FlexVec`] emplacer from a list of emplacers.
+///
+/// ```
+/// use flatty_base::traits::AsBytes;
+/// use flatty_containers::flex::{flex_vec, FlexVec};
+/// let mut bytes = [0; 8];
+/// let values = FlexVec::<u8, u8>::new_in_place_bytes(&mut bytes, flex_vec![1, 2]).unwrap();
+/// assert_eq!(values.len(), 2);
+/// ```
 #[macro_export]
 macro_rules! flex_vec {
     () => {
-        $crate::flex::FromIter([])
+        $crate::flex::Empty
     };
     ($($x:expr),+ $(,)?) => {
-        $crate::flex::FromIter([$($x),+])
+        $crate::flex::FromIterator::new([$($x),+])
     };
 }
 pub use flex_vec;
@@ -402,8 +415,27 @@ pub use flex_vec;
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
-    use crate::{bytes::AlignedBytes, vec::FlatVec};
+    use crate::{bytes::Aligned, vec::FlatVec};
     use core::mem::{align_of_val, size_of_val};
+
+    #[test]
+    fn cursor_tracks_mutated_items_and_recovers_after_failure() {
+        type Items = FlexVec<FlatVec<u8, u8>, u8>;
+        let mut bytes = [0; 9];
+        let items = Items::new_in_place_bytes(&mut bytes, flex_vec![]).unwrap();
+        items.push(crate::flat_vec![1]).unwrap();
+        let mut append = items.appender();
+        append.push_default().unwrap().push_slice(&[2, 3]).unwrap();
+        assert!(append.push(crate::flat_vec![4]).is_err());
+        append.push_default().unwrap();
+        assert_eq!(items.size(), 9);
+        let mut iter = items.iter();
+        assert_eq!(iter.next().unwrap().as_slice(), [1]);
+        assert_eq!(iter.next().unwrap().as_slice(), [2, 3]);
+        assert!(iter.next().unwrap().is_empty());
+        assert!(iter.next().is_none());
+        Items::validate(items.as_bytes()).unwrap();
+    }
 
     #[test]
     fn padded_items() {
@@ -417,7 +449,7 @@ mod tests {
         unsafe impl Flat for Item {}
 
         type Items = FlexVec<Item, u8>;
-        let mut bytes = AlignedBytes::new(32, 4);
+        let mut bytes = Aligned::new(32, 4);
         let init = FromIterator::new([Item(1, 2), Item(3, 4)]);
         let items = Items::new_in_place(&mut bytes, init).unwrap();
         *items.iter_mut().next().unwrap() = Item(5, 6);
@@ -447,11 +479,11 @@ mod tests {
     #[test]
     fn aligned_nested_items() {
         type Items = FlexVec<FlatVec<u8, u8>, u32>;
-        let mut bytes = AlignedBytes::new(20, 4);
+        let mut bytes = Aligned::new(20, 4);
         let items = Items::default_in_place(&mut bytes).unwrap();
         items.push(crate::flat_vec![3]).unwrap();
         items.push(crate::flat_vec![4]).unwrap();
-        let entry = 4 + ceil_mul(2, Items::ALIGN);
+        let entry = 4 + 2usize.next_multiple_of(Items::ALIGN);
         assert_eq!(items.size(), 2 * entry);
         assert_eq!(&items.as_bytes()[4..6], &[1, 3]);
         assert!(items.as_bytes()[6..entry].iter().all(|&b| b == 0));
@@ -487,7 +519,7 @@ mod tests {
 
     #[test]
     fn align() {
-        let mut bytes = AlignedBytes::new(10, 4);
+        let mut bytes = Aligned::new(10, 4);
         let flex_vec = FlexVec::<FlatVec<i32, u16>, u16>::default_in_place(&mut bytes).unwrap();
         assert_eq!(FlexVec::<FlatVec<i32, u16>, u16>::OFFSET_SIZE, 4);
 
@@ -498,7 +530,7 @@ mod tests {
 
     #[test]
     fn push() {
-        let mut bytes = AlignedBytes::new((4 + 4) * 3 + 4 * 3, 4);
+        let mut bytes = Aligned::new((4 + 4) * 3 + 4 * 3, 4);
         let flex_vec = FlexVec::<FlatVec<i32, u16>, u16>::default_in_place(&mut bytes).unwrap();
         assert_eq!(FlexVec::<FlatVec<i32, u16>, u16>::OFFSET_SIZE, flex_vec.size());
 
@@ -515,7 +547,7 @@ mod tests {
 
     #[test]
     fn push_modify() {
-        let mut bytes = AlignedBytes::new((4 + 4) * 3 + 4 * 3, 4);
+        let mut bytes = Aligned::new((4 + 4) * 3 + 4 * 3, 4);
         let flex_vec = FlexVec::<FlatVec<i32, u16>, u16>::default_in_place(&mut bytes).unwrap();
         assert_eq!(FlexVec::<FlatVec<i32, u16>, u16>::OFFSET_SIZE, flex_vec.size());
 

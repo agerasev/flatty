@@ -5,12 +5,11 @@ use syn::{Data, DeriveInput, Fields};
 
 fn marker_impl(input: &DeriveInput, marker: TokenStream, extra_bounds: TokenStream) -> TokenStream {
     let self_ident = &input.ident;
-    let generic_params = generic::without_defaults(&input.generics).params;
-    let generic_args = generic::args(&input.generics);
+    let (generic_params, generic_args, _) = input.generics.split_for_impl();
     let where_clause = generic::where_clause(input, quote! { #marker #extra_bounds }, None);
 
     quote! {
-        unsafe impl<#generic_params> #marker for #self_ident<#generic_args>
+        unsafe impl #generic_params #marker for #self_ident #generic_args
         #where_clause
         {}
     }
