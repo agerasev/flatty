@@ -15,15 +15,15 @@
 [gitlab]: https://gitlab.com/agerasev/flatty/-/pipelines?scope=branches&ref=master
 [license]: #license
 
-Flat message buffers with direct mapping to Rust types without packing/unpacking.
+Flatty lets you access message buffers directly as Rust values.
 
 ## Overview
 
-Type called flat when it occupies a single contiguous memory area. Such types is useful when you need to store or send such object as a binary data while having convenient way to access its contents without serializing/deserializing.
+A flat value occupies a single contiguous region of memory. Once you validate its representation, you can borrow fields directly from the buffer. This avoids allocating and decoding a separate object.
 
-This crate provides basic flat types and the way to create new user-defined composite flat types (using `#[flat]` attribute macro), which can be used almost like regular Rust `struct`s or `enum`s.
+Use `#[flat]` on a struct or enum to generate its layout, validation and in-place initialization code. Built-in containers include `FlatVec`, `FlatString` and `FlexVec`.
 
-Also the crate can be used without `std` and even `alloc`.
+The workspace requires Rust 1.101 or later. Disable default features for `no_std` without allocation. Enable `alloc` for owned aligned storage.
 
 ## Concepts
 
@@ -41,7 +41,7 @@ Flat types can provide three independent guarantees.
 
 A type with all three automatically implements `Wire`. Use `#[flat(wire = true)]` to request all three guarantees together.
 
-`AsBytes` provides `as_bytes()`, `from_mut_bytes()` and `new_in_place_bytes()`. Its unsafe `as_mut_bytes()` method requires the caller to preserve the value's validity. For dynamically sized types the byte view includes spare capacity. Use `&value.as_bytes()[..value.size()]` to send just the occupied part.
+`AsBytes` provides `as_bytes()`, `from_mut_bytes()` and `new_in_place_bytes()`. Its unsafe `as_mut_bytes()` method requires the caller to preserve the value's validity. For dynamically sized types the byte view includes spare capacity. For a `Wire` message, `value.used_bytes()` returns just the occupied part.
 
 ```rust
 use flatty::{flat, prelude::*, wire::le};
@@ -58,17 +58,17 @@ header.len = le::U16::from(42);
 assert_eq!(header.as_bytes(), &[1, 42, 0]);
 ```
 
-### [DST](https://doc.rust-lang.org/reference/dynamically-sized-types.html)
+### Dynamically sized types
 
-Flat type can be dynamically sized (like `FlatVec`), in that case it exploits Rust's ability to operate `?Sized` types. User-defined flat struct can also be unsized (only last field is allowed to be unsized). Even flat enum can be unsized, but Rust doesn't natively support them yet so its contents could be accessed only via `as_ref`/`as_mut` methods returning a regular enum containing references to original enum contents.
+The last field of a `#[flat(sized = false)]` struct can be [dynamically sized](https://doc.rust-lang.org/reference/dynamically-sized-types.html), such as a `FlatVec`. For an unsized enum, the macro generates a struct with `as_ref()` and `as_mut()` methods. They return enums containing references to the active variant's fields.
+
+Use `FlatVec<T, L>` for fixed-size elements and `FlexVec<T, L>` for variable-size elements. The length or offset type `L` determines which lengths fit in the header. For repeated appends, keep a `FlexVec::appender()` so each push can start at the previous item.
 
 ### In-place initialization
 
-Sized types can be instantiated as usual Rust type. But in case of DST Rust cannot construct it in usual manner on stack because its size isn't known at compile time. Instead we may initialize such types onto given memory area.
+An emplacer initializes a value directly in the supplied storage. A sized flat value is its own emplacer. An emplacer for a dynamically sized type uses the buffer length to determine how much storage is available.
 
-To do this we can use so-called emplacer - something that can initialize object onto given memory. For sized types its instance is also emplacer.
-
-Use `new_in_place` or `default_in_place` with `&mut [MaybeUninit<u8>]`. With the `alloc` feature, `AlignedBytes::new(size, align)` provides such storage. Use `AlignedBytes::zeroed` or `AlignedBytes::from_slice` when you need an initialized buffer instead.
+Use `new_in_place` or `default_in_place` with `&mut [MaybeUninit<u8>]`. With the `alloc` feature, `Aligned::new(size, align)` provides such storage. Use `Aligned::zeroed` or `Aligned::from_slice` when you need an initialized buffer instead.
 
 For an `AsBytes` target, call `emplacer.emplace_bytes(&mut buf)` directly on initialized bytes. To write a custom initializer in safe Rust, use `emplacer::from_fn`. It checks alignment and size, zeroes the target's storage, calls your writer and validates the result. If the writer fails, the buffer remains initialized but its contents may have changed.
 
@@ -95,9 +95,28 @@ The same validator accepts `&[MaybeUninit<u8>]` through unsafe `validate_uninit`
 
 Native numbers such as `u32` implement `AsBytes`. Their byte order and alignment depend on the target. For wire formats, use `u8` or the types in `flatty::wire`, such as `wire::Bool`, `wire::le::U32` and `wire::be::F64`. The traits live in `flatty-base` and are re-exported by `flatty`. The `flatty-wire` crate provides the concrete wire types.
 
-When migrating, change `#[flat(portable = true)]` to `#[flat(wire = true)]` to keep all three guarantees. The `portable` flag now requests only a platform-independent representation. A portable enum can have unused payload bytes. For `AsBytes`, the macro checks that every variant of a sized enum fills the entire representation and rejects generic payload enums where it cannot prove this. Use `#[flat(sized = false, wire = true)]` for variable payload sizes.
+A portable enum can have unused payload bytes. For `AsBytes`, the macro checks that every variant of a sized enum fills the entire representation and rejects generic payload enums where it cannot prove this. Use `#[flat(sized = false, wire = true)]` for variable payload sizes.
 
 Use a `#[flat]` tuple struct for ordered fields. Native Rust tuples do not guarantee field order.
+
+### Streams
+
+`flatty-io` sends and receives self-delimiting frames without an extra length header. Senders require `Wire`. Receivers can also read a native `Flat` representation when the stream includes its alignment padding. Each frame must have a positive size that can be determined from its contents.
+
+The stream adapters enforce `max_msg_len` and distinguish a clean end of stream from a truncated message. If a send fails or is cancelled after writing any bytes, start a new stream. Reusing the interrupted sender returns `BrokenPipe`.
+
+## Migration notes
+
+| Previous API | Current API |
+| --- | --- |
+| `flatty-portable`, `flatty::portable` | `flatty-wire`, `flatty::wire` |
+| `#[flat(portable = true)]` | Use `#[flat(wire = true)]` for all three guarantees. The `portable` option now requests platform independence alone. |
+| `FlatBase`, `FlatUnsized` | `FlatLayout` covers both sized and dynamically sized representations. Sized `Flat` types get the implementation automatically. |
+| `T: FlatSized`, `T::SIZE` | Use `T: Flat + Sized` and `size_of::<T>()`. |
+| `AlignedBytes` | `Aligned` defaults to potentially uninitialized storage. `Aligned<u8>` holds initialized bytes. |
+| Wire number `from_bytes(array)` and `to_bytes()` | Use `from_array` and `to_array` for owned arrays. `from_bytes(&slice)` validates and borrows. |
+| Bitwise wire float equality | Comparisons follow native floats, including NaN and signed zero. Compare or hash `to_array()` for exact bits. |
+| Custom numeric length types | Implement the checked `stavec 0.5` length contract re-exported as `flatty::vec::Length`. Native unsigned integers and fixed-endian `U16`, `U32` and `U64` already implement it. |
 
 ## Examples
 

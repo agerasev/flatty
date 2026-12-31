@@ -1,21 +1,41 @@
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    name: flatty
+    name: Workspace
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v2
-      - uses: actions-rs/toolchain@v1
-        with:
-          profile: minimal
-          toolchain: stable
-          override: true
-      - uses: actions-rs/cargo@v1
-        with:
-          command: test
-          args: --all
-      - uses: actions-rs/cargo@v1
-        with:
-          command: check
-          args: --no-default-features
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo +stable fmt --all -- --check
+      - run: cargo +stable clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo +stable test --workspace --all-features
+      - run: cargo +stable test --workspace --no-default-features
+      - run: cargo +stable doc --workspace --all-features --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  embedded:
+    name: Embedded (minimum Rust version)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.101.0 --profile minimal --target thumbv6m-none-eabi,thumbv7em-none-eabihf
+      - run: cargo +1.101.0 check --workspace --no-default-features
+      - run: cargo +1.101.0 check -p flatty --no-default-features --features alloc --target thumbv6m-none-eabi
+      - run: cargo +1.101.0 check -p flatty --no-default-features --features ufmt,serde --target thumbv7em-none-eabihf
+      - run: cargo +1.101.0 check -p flatty-io --no-default-features --features async,blocking --target thumbv7em-none-eabihf
+
+  miri:
+    name: Miri
+    runs-on: ubuntu-latest
+    env:
+      MIRIFLAGS: -Zmiri-strict-provenance
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --profile minimal --component miri,rust-src
+      - run: cargo +nightly miri test --workspace --lib --all-features
+      - run: cargo +nightly miri test -p flatty-wire --lib --target i686-unknown-linux-gnu
