@@ -82,6 +82,30 @@ pub unsafe trait FlatLayout {
         unsafe { &mut *(Self::ptr_to_bytes(self) as *mut [MaybeUninit<u8>]) }
     }
 
+    /// Construct an owned value from any emplacer for this sized type.
+    ///
+    /// ```
+    /// use flatty_base::{emplacer::from_fn, traits::FlatLayout};
+    ///
+    /// let init = from_fn::<[u8; 2]>(|bytes| {
+    ///     bytes.copy_from_slice(&[1, 2]);
+    ///     Ok(())
+    /// });
+    /// assert_eq!(<[u8; 2]>::from_init(init).unwrap(), [1, 2]);
+    /// ```
+    fn from_init<I: Emplacer<Self>>(init: I) -> Result<Self, Error>
+    where
+        Self: Sized,
+    {
+        let mut value = MaybeUninit::<Self>::uninit();
+        // SAFETY: The slice covers exactly the writable storage of value.
+        // MaybeUninit<u8> permits the contents to be uninitialized.
+        let storage = unsafe { core::slice::from_raw_parts_mut(value.as_mut_ptr().cast(), size_of::<Self>()) };
+        init.emplace(storage)?;
+        // SAFETY: Successful emplacement initialized a valid Self at the start of storage.
+        Ok(unsafe { value.assume_init() })
+    }
+
     /// Initialize a value in storage which may be uninitialized.
     fn new_in_place<I: Emplacer<Self>>(bytes: &mut [MaybeUninit<u8>], emplacer: I) -> Result<&mut Self, Error> {
         emplacer.emplace(bytes)

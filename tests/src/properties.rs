@@ -231,7 +231,7 @@ mod sized_wire_structs {
 
     #[test]
     fn nested_fields_accept_values_and_emplacers() {
-        let empty = Packet::new(PacketInit {
+        let empty = Packet::from_init(PacketInit {
             id: 1u8,
             message: MessageInitEmpty,
         })
@@ -252,8 +252,8 @@ mod sized_wire_structs {
         *flag = Bool::False;
         assert_eq!(bytes, [2, 1, 0, 0, 0, 0xff]);
 
-        let data = Message::new(MessageInitData([3u8, 4, 5])).unwrap();
-        *Packet::from_mut_bytes(&mut bytes).unwrap() = Packet::new(PacketInit { id: 2u8, message: data }).unwrap();
+        let data = Message::from_init(MessageInitData([3u8, 4, 5])).unwrap();
+        *Packet::from_mut_bytes(&mut bytes).unwrap() = Packet::from_init(PacketInit { id: 2u8, message: data }).unwrap();
         assert_eq!(Packet::from_bytes(&bytes).unwrap().used_bytes(), [2, 2, 3, 4, 5]);
     }
 
@@ -293,11 +293,35 @@ mod sized_wire_structs {
         #[flat(wire = true)]
         struct Empty;
 
-        assert!(Empty::new(EmptyInit).unwrap().as_bytes().is_empty());
+        assert!(Empty::from_init(EmptyInit).unwrap().as_bytes().is_empty());
         let mut bytes = [0xff; 2];
         Empty::new_in_place_bytes(&mut bytes, EmptyInit).unwrap();
         assert_eq!(bytes, [0xff; 2]);
     }
+}
+
+#[test]
+fn generic_from_init_coexists_with_an_inherent_constructor() {
+    #[flat]
+    struct Flag(Bool);
+
+    impl Flag {
+        fn new() -> Self {
+            Self(Bool::False)
+        }
+    }
+
+    fn build<T: Flat>(init: impl Emplacer<T>) -> Result<T, flatty::Error> {
+        T::from_init(init)
+    }
+
+    assert_eq!(Flag::new().0, Bool::False);
+    assert_eq!(build::<Flag>(FlagInit(Bool::True)).unwrap().0, Bool::True);
+    let invalid = from_fn::<Bool>(|bytes| {
+        bytes[0] = 2;
+        Ok(())
+    });
+    assert_eq!(build::<Bool>(invalid).unwrap_err().kind, ErrorKind::InvalidData);
 }
 
 #[test]
@@ -319,6 +343,6 @@ fn initializer_self_paths_refer_to_the_declaring_type() {
         type Value = ();
     }
 
-    let wrapped = Wrapper::<u16>::new(WrapperInit(5u8, 7u16)).unwrap();
+    let wrapped = Wrapper::<u16>::from_init(WrapperInit(5u8, 7u16)).unwrap();
     assert_eq!((wrapped.0, wrapped.1), (5, 7));
 }

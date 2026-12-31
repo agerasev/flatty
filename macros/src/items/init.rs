@@ -400,28 +400,6 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     }
 }
 
-pub fn constructor(input: &DeriveInput) -> TokenStream {
-    let name = &input.ident;
-    let (params, args, bounds) = input.generics.split_for_impl();
-    quote! {
-        impl #params #name #args #bounds {
-            /// Construct a sized flat value from an initializer.
-            pub fn new(init: impl ::flatty::Emplacer<Self>) -> ::core::result::Result<Self, ::flatty::Error>
-            where Self: ::flatty::Flat
-            {
-                let mut value = ::core::mem::MaybeUninit::<Self>::uninit();
-                // SAFETY: The entire destination is aligned and writable.
-                // Emplacer initializes a valid Self on success.
-                let storage = unsafe {
-                    ::core::slice::from_raw_parts_mut(value.as_mut_ptr().cast(), ::core::mem::size_of::<Self>())
-                };
-                <Self as ::flatty::FlatLayout>::new_in_place(storage, init)?;
-                ::core::result::Result::Ok(unsafe { value.assume_init() })
-            }
-        }
-    }
-}
-
 pub fn impl_default(ctx: &Context, input: &DeriveInput) -> TokenStream {
     let self_ident = &input.ident;
     let init_ident = &ctx.idents.init;

@@ -52,7 +52,7 @@ enum WireUnsizedEnum {
 fn sized_variants_fill_their_representation() {
     use flatty::prelude::*;
 
-    let value = WireEnum::new(WireEnumInitB(le::F32::from(1.0), WireStruct::default())).unwrap();
+    let value = WireEnum::from_init(WireEnumInitB(le::F32::from(1.0), WireStruct::default())).unwrap();
     assert!(matches!(value, WireEnum::B(..)));
     let mut bytes = value.as_bytes().to_vec();
     assert_eq!(bytes[0], 0);
@@ -77,7 +77,7 @@ fn single_generic_variant_supports_native_patterns_and_views() {
     let SingleMut::Value(value) = msg.as_mut();
     *value = 7;
     assert_eq!(msg.used_bytes(), [0, 7]);
-    let msg = Single::<u8>::new(SingleInitValue(9u8)).unwrap();
+    let msg = Single::<u8>::from_init(SingleInitValue(9u8)).unwrap();
     assert!(matches!(msg.as_ref(), SingleRef::Value(9)));
     assert_eq!(msg.tag(), SingleTag::Value);
 }
@@ -118,7 +118,7 @@ fn explicit_native_layout_check_allows_different_payload_types_with_views() {
         Pair(u8, u8),
     }
 
-    let mut word = Word::new(WordInitNumber(le::U16::from(0x0201))).unwrap();
+    let mut word = Word::from_init(WordInitNumber(le::U16::from(0x0201))).unwrap();
     assert_eq!(word.used_bytes(), [0, 1, 2]);
     assert!(matches!(word.as_ref(), WordRef::Number(_)));
     word = Word::Pair(3, 4);
@@ -134,7 +134,7 @@ fn explicit_native_layout_check_allows_different_payload_types_with_views() {
 fn generic_wire_enum_uses_the_largest_payload_for_each_instantiation() {
     use flatty::prelude::*;
 
-    let small = Message::<u8>::new(MessageInitValue(7u8)).unwrap();
+    let small = Message::<u8>::from_init(MessageInitValue(7u8)).unwrap();
     assert_eq!(small.used_bytes(), [1, 7, 0]);
     assert_eq!(small.tag(), MessageTag::Value);
 
@@ -142,7 +142,7 @@ fn generic_wire_enum_uses_the_largest_payload_for_each_instantiation() {
     let mut bytes = [0xff; 6];
     let msg = Large::new_in_place_bytes(&mut bytes, MessageInitValue([1u8, 2, 3, 4])).unwrap();
     assert_eq!(msg.used_bytes(), [1, 1, 2, 3, 4]);
-    *msg = Large::new(MessageInitToggle {
+    *msg = Large::from_init(MessageInitToggle {
         port: 8u8,
         enabled: Bool::True,
     })
@@ -168,7 +168,7 @@ fn wire_enum_copy_preserves_reserved_bytes_and_validates_only_active_fields() {
     let copy = *original;
     assert_eq!(
         copy,
-        Msg::new(MessageInitToggle {
+        Msg::from_init(MessageInitToggle {
             port: 7u8,
             enabled: Bool::True
         })
@@ -195,12 +195,12 @@ fn nested_wire_enum_preserves_the_full_inner_payload() {
     use flatty::prelude::*;
 
     type Nested = Message<Message<Bool>>;
-    let mut outer = Nested::new(MessageInitValue(MessageInitValue(Bool::True))).unwrap();
+    let mut outer = Nested::from_init(MessageInitValue(MessageInitValue(Bool::True))).unwrap();
     assert_eq!(outer.as_bytes(), [1, 1, 1, 0]);
     let MessageMut::Value(inner) = outer.as_mut() else {
         panic!("expected Value");
     };
-    *inner = Message::new(MessageInitEmpty).unwrap();
+    *inner = Message::from_init(MessageInitEmpty).unwrap();
     assert_eq!(outer.as_bytes(), [1, 0, 0, 0]);
     let err = Nested::validate(&[1, 1, 2, 0]).unwrap_err();
     assert_eq!((err.kind, err.pos), (ErrorKind::InvalidData, 2));
@@ -247,7 +247,7 @@ fn zero_sized_payload_needs_only_a_tag() {
         Unit(()),
     }
 
-    let value = Zero::new(ZeroInitUnit(())).unwrap();
+    let value = Zero::from_init(ZeroInitUnit(())).unwrap();
     assert_eq!(value.as_bytes(), [1]);
     assert!(matches!(value.as_ref(), ZeroRef::Unit(())));
 }
@@ -268,10 +268,10 @@ fn restricted_initializers_keep_their_declared_visibility() {
         }
     }
 
-    use flatty::AsBytes;
-    let local = protocol::Local::new(protocol::local_init::Empty).unwrap();
+    use flatty::{AsBytes, FlatLayout};
+    let local = protocol::Local::from_init(protocol::local_init::Empty).unwrap();
     assert_eq!(local.as_bytes(), [0; 2]);
-    let frame = protocol::Frame::<4>::new(protocol::frame_init::Value([9u8; 4])).unwrap();
+    let frame = protocol::Frame::<4>::from_init(protocol::frame_init::Value([9u8; 4])).unwrap();
     assert_eq!(frame.as_bytes(), [1, 9, 9, 9, 9]);
 }
 
@@ -294,7 +294,7 @@ fn fieldless_wire_and_native_payload_enums_keep_their_variants() {
     assert_eq!(Code::On.as_bytes(), [1]);
     assert!(matches!(Native::from_bytes(&[1, 0]), Ok(Native::Value(Code::Off))));
 
-    let mut code = Code::new(CodeInitOff).unwrap();
+    let mut code = Code::from_init(CodeInitOff).unwrap();
     assert!(matches!(code.tag(), CodeTag::Off));
     let view: &CodeRef = code.as_ref();
     assert!(matches!(view, CodeRef::Off));

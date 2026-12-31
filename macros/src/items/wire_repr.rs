@@ -46,7 +46,7 @@ pub fn generate(input: &DeriveInput, wire: &Ident) -> TokenStream {
         let values = (0..fields.len()).map(|i| format_ident!("__field_{i}")).collect::<Vec<_>>();
         encode.extend(quote! {
             #native::#name { #(#fields: #values,)* } =>
-                Self::new(#init { #(#fields: #values,)* }).expect("sized fields fit in their variant"),
+                <Self as ::flatty::FlatLayout>::from_init(#init { #(#fields: #values,)* }).expect("sized fields fit in their variant"),
         });
         decode.extend(quote! {
             #view::#name { #(#fields: #values,)* } => Self::#name { #(#fields: *#values,)* },

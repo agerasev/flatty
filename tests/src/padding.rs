@@ -208,9 +208,9 @@ fn padded_enum_initializers_work_in_both_directions_of_nesting() {
     // SAFETY: successful emplacement initializes the tag and all active fields.
     unsafe { Packet::validate_uninit(&storage) }.unwrap();
 
-    let event = Event::<Padded>::new(EventInitEmpty).unwrap();
+    let event = Event::<Padded>::from_init(EventInitEmpty).unwrap();
     assert!(matches!(event, Event::Empty));
-    let event = Event::<Padded>::new(EventInitFlag(from_fn::<Bool>(|bytes| {
+    let event = Event::<Padded>::from_init(EventInitFlag(from_fn::<Bool>(|bytes| {
         bytes[0] = 1;
         Ok(())
     })))

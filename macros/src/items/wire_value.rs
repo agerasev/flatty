@@ -77,7 +77,7 @@ pub fn impls(ctx: &Context, input: &DeriveInput, derives: &Derives) -> TokenStre
         result.extend(quote! {
             impl #params ::core::default::Default for #name #args #bounds {
                 fn default() -> Self {
-                    Self::new(#init { #(#fields),* }).expect("sized fields fit in their variant")
+                    <Self as ::flatty::FlatLayout>::from_init(#init { #(#fields),* }).expect("sized fields fit in their variant")
                 }
             }
         });

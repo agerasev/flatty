@@ -68,10 +68,10 @@ Use `FlatVec<T, L>` for fixed-size elements and `FlexVec<T, L>` for variable-siz
 
 An emplacer initializes a value directly in the supplied storage. A sized flat value is its own emplacer. An emplacer for a dynamically sized type uses the buffer length to determine how much storage is available.
 
-Every `#[flat]` struct and enum gets a matching `Init` type. Each field accepts an emplacer, so you can mix ordinary values and nested initializers. For enums, a variant-specific initializer such as `StatusInitReady` lets you omit the types of the other variants' fields. Use `new` to build an owned value of a sized type.
+Every `#[flat]` struct and enum gets a matching `Init` type. Each field accepts an emplacer, so you can mix ordinary values and nested initializers. For enums, a variant-specific initializer such as `StatusInitReady` lets you omit the types of the other variants' fields. Use `FlatLayout::from_init` to build an owned value of any sized flat type.
 
 ```rust
-use flatty::flat;
+use flatty::{flat, FlatLayout};
 
 #[flat]
 enum Status { Idle, Ready(u32) }
@@ -79,7 +79,7 @@ enum Status { Idle, Ready(u32) }
 #[flat]
 struct Report { id: u8, status: Status }
 
-let report = Report::new(ReportInit { id: 1u8, status: StatusInitReady(42u32) }).unwrap();
+let report = Report::from_init(ReportInit { id: 1u8, status: StatusInitReady(42u32) }).unwrap();
 assert!(matches!(report.status, Status::Ready(42)));
 ```
 
@@ -128,12 +128,12 @@ enum Command<T> {
 }
 
 type Frame = Command<[u8; 4]>;
-let mut frame = Frame::new(CommandInitSet([1u8, 2, 3, 4])).unwrap();
+let mut frame = Frame::from_init(CommandInitSet([1u8, 2, 3, 4])).unwrap();
 if let CommandMut::Set(value) = frame.as_mut() {
     value[0] = 7;
 }
 assert_eq!(frame.as_bytes(), [1, 7, 2, 3, 4]);
-frame = Frame::new(CommandInitStop).unwrap();
+frame = Frame::from_init(CommandInitStop).unwrap();
 assert_eq!(frame.as_bytes(), [0; 5]);
 ```
 
@@ -155,7 +155,7 @@ The stream adapters enforce `max_msg_len` and distinguish a clean end of stream 
 
 | Previous API | Current API |
 | --- | --- |
-| Handwritten constructors or helpers on `#[flat]` types | Check for name conflicts with `TypeInit` and sized `Type::new`. Enums also generate `TypeInitVariant`, `TypeTag`, `TypeRef`, `TypeMut`, `tag`, `as_ref` and `as_mut`. |
+| Handwritten constructors or helpers on `#[flat]` types | Replace generated `Type::new(init)` calls with `Type::from_init(init)` and import `FlatLayout`. Handwritten `new` methods are supported. Check for name conflicts with `TypeInit`. Enums also generate `TypeInitVariant`, `TypeTag`, `TypeRef`, `TypeMut`, `tag`, `as_ref` and `as_mut`. |
 | `flatty-portable`, `flatty::portable` | `flatty-wire`, `flatty::wire` |
 | `#[flat(portable = true)]` | Use `#[flat(wire = true)]` for all three guarantees. The `portable` option now requests platform independence alone. |
 | `FlatBase`, `FlatUnsized` | `FlatLayout` covers both sized and dynamically sized representations. Sized `Flat` types get the implementation automatically. |

@@ -118,17 +118,17 @@
 //!
 //! Every [`flat`] struct and enum gets an `Init` type. Each field takes
 //! an [`Emplacer`], which can be a sized flat value or another initializer.
-//! Sized types also have a `new` constructor that returns an owned value.
+//! For sized types, [`FlatLayout::from_init`] returns an owned value.
 //! The same initializer works with [`FlatLayout::new_in_place`].
 //!
 //! ```
-//! use flatty::flat;
+//! use flatty::{flat, FlatLayout};
 //! #[flat]
 //! enum Status { Idle, Ready(u32) }
 //! #[flat]
 //! struct Report { id: u8, status: Status }
 //!
-//! let mut report = Report::new(ReportInit { id: 1u8, status: StatusInitReady(42u32) }).unwrap();
+//! let mut report = Report::from_init(ReportInit { id: 1u8, status: StatusInitReady(42u32) }).unwrap();
 //! if let StatusMut::Ready(value) = report.status.as_mut() {
 //!     *value += 1;
 //! }
@@ -169,7 +169,7 @@
 //!     data[1] = 7;
 //! }
 //! assert_eq!(msg.as_bytes(), [1, 2, 7, 4]);
-//! *msg = Frame::new(MessageInitEmpty).unwrap();
+//! *msg = Frame::from_init(MessageInitEmpty).unwrap();
 //! assert_eq!(buf, [0; 4]);
 //! ```
 //!
@@ -186,9 +186,10 @@
 //! Even code in the declaring module cannot change the tag independently.
 //!
 //! ```compile_fail
+//! use flatty::FlatLayout;
 //! #[flatty::flat(wire = true)]
 //! enum Message { Empty, Value(u8) }
-//! let mut msg = Message::new(MessageInitEmpty).unwrap();
+//! let mut msg = Message::from_init(MessageInitEmpty).unwrap();
 //! msg.storage.tag = MessageTag::Value;
 //! ```
 //!

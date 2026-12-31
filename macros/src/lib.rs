@@ -102,7 +102,7 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
 /// Attribute macro that creates a flat type from `struct` or `enum` declaration.
 ///
 /// Every type `T` gets a `TInit` emplacer that accepts one emplacer per field.
-/// Sized types also get `T::new(init)`. Enums provide `TInitVariant` for each
+/// For sized types, use `FlatLayout::from_init`. Enums provide `TInitVariant` for each
 /// variant, plus `tag()`, `as_ref()` and `as_mut()`. Payload views are enums
 /// of field references. For fieldless enums, `TRef` and `TMut` alias `T` and
 /// the view methods borrow the enum directly.
@@ -234,16 +234,13 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     });
     let init_struct = items::init::struct_(&ctx, &input);
     let init_impl = items::init::impl_(&ctx, &input);
-    let layout = if ctx.info.sized {
-        let constructor = items::init::constructor(&input);
-        let traits = sized_wire_enum.then(|| items::wire_value::impls(&ctx, &input, &derives));
-        quote! { #constructor #traits }
-    } else {
+    let wire_traits = sized_wire_enum.then(|| items::wire_value::impls(&ctx, &input, &derives));
+    let unsized_layout = (!ctx.info.sized).then(|| {
         let align = items::align_as::struct_(&ctx, &input);
         let base = items::base::impl_(&ctx, &input);
         let default = ctx.info.default.then(|| items::init::impl_default(&ctx, &input));
         quote! { #align #base #default }
-    };
+    });
     let base_self_impl = items::base::self_impl(&ctx, &input);
     let cast_impl = items::cast::impl_(&ctx, &input);
     let flat_impl = items::flat::impl_(&ctx, &input);
@@ -260,7 +257,8 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
         #views
         #init_struct
         #init_impl
-        #layout
+        #wire_traits
+        #unsized_layout
         #base_self_impl
         #cast_impl
         #flat_impl
