@@ -16,6 +16,15 @@ use core::mem::MaybeUninit;
 /// to that value. For an [`AsBytes`] target, never deinitialize
 /// any previously initialized byte, even on error or unwind.
 pub unsafe trait Emplacer<T: FlatLayout + ?Sized>: Sized {
+    /// Estimated minimum backing size in bytes, including alignment padding.
+    ///
+    /// Return `None` if the size is unknown without consuming the initializer.
+    /// This is a hint only. Callers must still check the destination size and
+    /// alignment and handle emplacement errors.
+    fn size_hint(&self) -> Option<usize> {
+        None
+    }
+
     /// # Safety
     ///
     /// The slice must be aligned for `T` and contain at least `T::MIN_SIZE` bytes.
@@ -110,6 +119,10 @@ unsafe impl<T: FlatLayout + ?Sized> Emplacer<T> for ! {
 }
 
 unsafe impl<T: Flat> Emplacer<T> for T {
+    fn size_hint(&self) -> Option<usize> {
+        Some(core::mem::size_of::<T>())
+    }
+
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut T, Error> {
         let ptr = Self::ptr_from_bytes(bytes as *mut _ as *mut [u8]);
         unsafe { ptr.write(self) };

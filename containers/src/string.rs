@@ -55,6 +55,10 @@ pub struct Empty;
 pub struct FromStr<S: AsRef<str>>(pub S);
 
 unsafe impl<L: Flat + Length> Emplacer<FlatString<L>> for Empty {
+    fn size_hint(&self) -> Option<usize> {
+        Some(FlatString::<L>::MIN_SIZE)
+    }
+
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatString<L>, Error> {
         // The entire tail, including spare capacity, is stored as [u8].
         let len = floor_mul(bytes.len(), FlatString::<L>::ALIGN);
@@ -65,6 +69,14 @@ unsafe impl<L: Flat + Length> Emplacer<FlatString<L>> for Empty {
 }
 
 unsafe impl<L: Flat + Length, S: AsRef<str>> Emplacer<FlatString<L>> for FromStr<S> {
+    fn size_hint(&self) -> Option<usize> {
+        let len = self.0.as_ref().len();
+        L::from_usize(len)?;
+        FlatString::<L>::MIN_SIZE
+            .checked_add(len)?
+            .checked_next_multiple_of(FlatString::<L>::ALIGN)
+    }
+
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatString<L>, Error> {
         let text = self.0.as_ref();
         if L::from_usize(text.len()).is_none() {

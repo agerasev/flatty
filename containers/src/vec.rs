@@ -89,6 +89,13 @@ impl<T: Flat, L: Flat + Length> FlatVec<T, L> {
         }
         Ok(())
     }
+
+    fn storage_size(count: usize) -> Option<usize> {
+        Self::check_length(count).ok()?;
+        Self::DATA_OFFSET
+            .checked_add(size_of::<T>().checked_mul(count)?)?
+            .checked_next_multiple_of(Self::ALIGN)
+    }
 }
 
 unsafe impl<T: Flat, L: Flat + Length> FlatLayout for FlatVec<T, L> {
@@ -115,6 +122,10 @@ where
     T: Flat + Sized,
     L: Flat + Length,
 {
+    fn size_hint(&self) -> Option<usize> {
+        Some(FlatVec::<T, L>::MIN_SIZE)
+    }
+
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatVec<T, L>, Error> {
         // Include the gap after the length, all spare slots and tail padding,
         // but leave bytes outside the vector's actual layout untouched.
@@ -132,6 +143,10 @@ where
     T: Flat + Sized,
     L: Flat + Length,
 {
+    fn size_hint(&self) -> Option<usize> {
+        FlatVec::<T, L>::storage_size(N)
+    }
+
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatVec<T, L>, Error> {
         FlatVec::<T, L>::check_length(N)?;
         let vec = unsafe { <Empty as Emplacer<FlatVec<T, L>>>::emplace_unchecked(Empty, bytes) }?;
@@ -151,6 +166,15 @@ where
     T: Flat + Sized,
     L: Flat + Length,
 {
+    fn size_hint(&self) -> Option<usize> {
+        let (min, max) = self.0.size_hint();
+        if max == Some(min) {
+            FlatVec::<T, L>::storage_size(min)
+        } else {
+            None
+        }
+    }
+
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatVec<T, L>, Error> {
         FlatVec::<T, L>::check_length(self.0.size_hint().0)?;
         let vec = unsafe { <Empty as Emplacer<FlatVec<T, L>>>::emplace_unchecked(Empty, bytes) }?;
