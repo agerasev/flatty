@@ -29,10 +29,10 @@ impl<const BE: bool, const N: usize, const S: bool> Default for Int<BE, N, S> {
 }
 
 impl<const BE: bool, const N: usize, const S: bool> Int<BE, N, S> {
-    pub fn from_bytes(bytes: [u8; N]) -> Self {
+    pub const fn from_array(bytes: [u8; N]) -> Self {
         Self { bytes }
     }
-    pub fn to_bytes(self) -> [u8; N] {
+    pub const fn to_array(self) -> [u8; N] {
         self.bytes
     }
 
@@ -184,10 +184,10 @@ macro_rules! derive_int {
     ($self:ty, $native:ty, $from_bytes:ident, $to_bytes:ident$(,)?) => {
         impl $self {
             fn from_native(n: $native) -> Self {
-                Int::from_bytes(n.$to_bytes())
+                Int::from_array(n.$to_bytes())
             }
             fn to_native(self) -> $native {
-                <$native>::$from_bytes(self.to_bytes())
+                <$native>::$from_bytes(self.to_array())
             }
         }
 

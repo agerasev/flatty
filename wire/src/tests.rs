@@ -16,3 +16,24 @@ fn vec() {
     assert_eq!(FlatVec::<le::I32, le::U16>::ALIGN, 1);
     assert_eq!(align_of_val(flat_vec), 1);
 }
+
+#[test]
+fn float_comparisons_follow_native_values() {
+    let a = le::F32::from(-0.0);
+    let b = le::F32::from(0.0);
+    assert_eq!(a, b);
+    assert_eq!(a.partial_cmp(&b), Some(core::cmp::Ordering::Equal));
+    assert_ne!(a.to_array(), b.to_array());
+
+    let nan = crate::be::F64::from(f64::NAN);
+    let copy = crate::be::F64::from_array(nan.to_array());
+    assert_ne!(nan, copy);
+    assert_eq!(nan.partial_cmp(&copy), None);
+}
+
+#[test]
+fn borrow_and_construct_numbers_from_bytes() {
+    let bytes = [1, 2, 3, 4];
+    assert_eq!(*le::U32::from_bytes(&bytes).unwrap(), le::U32::from_array(bytes));
+    assert_eq!(*le::F32::from_bytes(&bytes).unwrap(), le::F32::from_array(bytes));
+}

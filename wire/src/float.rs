@@ -10,13 +10,15 @@ use flatty_base::{
 };
 use num_traits::{Bounded, FromPrimitive, Num, NumCast, One, ToPrimitive, Zero};
 
-/// Generic portable floating-point number. Has alignment == 1.
+/// Byte-aligned floating-point number with explicit endianness.
+/// Comparisons follow native floating-point semantics. Compare the values
+/// returned by [`Self::to_array`] for bitwise equality.
 ///
 /// Parameters:
 /// + `BE`: Endianness. `false` => little-endian, `true` => big-endian.
 /// + `N`: Width in bytes.
 #[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy)]
 pub struct Float<const BE: bool, const N: usize> {
     bytes: [u8; N],
 }
@@ -28,10 +30,10 @@ impl<const BE: bool, const N: usize> Default for Float<BE, N> {
 }
 
 impl<const BE: bool, const N: usize> Float<BE, N> {
-    pub fn from_bytes(bytes: [u8; N]) -> Self {
+    pub const fn from_array(bytes: [u8; N]) -> Self {
         Self { bytes }
     }
-    pub fn to_bytes(self) -> [u8; N] {
+    pub const fn to_array(self) -> [u8; N] {
         self.bytes
     }
 }
@@ -52,10 +54,10 @@ macro_rules! derive_float {
     ($self:ty, $native:ty, $from_bytes:ident, $to_bytes:ident$(,)?) => {
         impl $self {
             fn from_native(n: $native) -> Self {
-                Float::from_bytes(n.$to_bytes())
+                Float::from_array(n.$to_bytes())
             }
             fn to_native(self) -> $native {
-                <$native>::$from_bytes(self.to_bytes())
+                <$native>::$from_bytes(self.to_array())
             }
         }
 
@@ -156,6 +158,12 @@ macro_rules! derive_float {
             type Output = Self;
             fn neg(self) -> Self::Output {
                 Self::from_native(-self.to_native())
+            }
+        }
+
+        impl PartialEq for $self {
+            fn eq(&self, other: &Self) -> bool {
+                self.to_native() == other.to_native()
             }
         }
 
