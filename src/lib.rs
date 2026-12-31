@@ -331,7 +331,7 @@ pub use flatty_base::{
     utils,
 };
 #[cfg(feature = "alloc")]
-pub use flatty_containers::bytes::Aligned;
+pub use flatty_containers::{bytes::Aligned, wrap::FlatOwned};
 pub use flatty_containers::{
     flex::{self, flex_vec, FlexVec},
     string::{self, FlatString},

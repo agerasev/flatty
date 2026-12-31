@@ -32,6 +32,13 @@ pub struct FlatWrap<F: Flat + ?Sized, P: TrustedRef> {
     _ghost: PhantomData<F>,
 }
 
+/// A flat value in its own aligned allocation, including any spare capacity.
+///
+/// Unlike a borrowed value, this can be moved without moving its backing bytes.
+/// Use [`FlatWrap::into_inner`] to recover the allocation.
+#[cfg(feature = "alloc")]
+pub type FlatOwned<F> = FlatWrap<F, Aligned>;
+
 impl<F: Flat + ?Sized, P: TrustedRef> FlatWrap<F, P> {
     /// # Safety
     ///
@@ -81,6 +88,20 @@ impl<F: Flat + ?Sized, P: TrustedRef<Target = [MaybeUninit<u8>]>> FlatWrap<F, P>
 
 #[cfg(feature = "alloc")]
 impl<F: Flat + ?Sized> FlatWrap<F, Aligned> {
+    /// Allocate `bytes` bytes aligned for `F` and initialize the value there.
+    /// The capacity includes headers and alignment padding.
+    ///
+    /// ```
+    /// use flatty_containers::{flat_vec, vec::FlatVec, wrap::FlatOwned};
+    ///
+    /// let mut values = FlatOwned::<FlatVec<u8, u8>>::with_capacity(4, flat_vec![1, 2]).unwrap();
+    /// values.push(3).unwrap();
+    /// assert_eq!(values.as_slice(), [1, 2, 3]);
+    /// ```
+    pub fn with_capacity(bytes: usize, emplacer: impl Emplacer<F>) -> Result<Self, Error> {
+        Self::new_in_place(Aligned::new(bytes, F::ALIGN), emplacer)
+    }
+
     /// Copy the occupied part of a value, including any alignment padding,
     /// into independent storage. Spare capacity beyond this range is omitted.
     pub fn copy_from(value: &F) -> Self {
@@ -226,6 +247,21 @@ mod tests {
     use super::*;
     use crate::{bytes::Aligned, vec::FlatVec};
     use flatty_base::traits::FlatValidate;
+
+    #[test]
+    fn own_aligned_storage_for_sized_and_unsized_values() {
+        let word = FlatOwned::<u64>::with_capacity(8, 42u64).unwrap();
+        assert_eq!(*word, 42);
+        assert_eq!(word.into_inner().layout().align(), core::mem::align_of::<u64>());
+        type Values = FlatOwned<FlatVec<u32, u8>>;
+        assert!(Values::with_capacity(4, crate::flat_vec![1]).is_err());
+        let mut values = Values::with_capacity(16, crate::flat_vec![1]).unwrap();
+        values.push(2).unwrap();
+        let saved = FlatOwned::copy_from(&*values);
+        values[0] = 3;
+        assert_eq!(saved.as_slice(), [1, 2]);
+        assert_eq!(values.into_inner().len(), 16);
+    }
 
     #[test]
     fn recover_initialized_owner_after_validation_and_emplacement() {
