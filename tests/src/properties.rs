@@ -76,8 +76,8 @@ fn portable_enum_validates_only_active_storage() {
     assert_eq!(Optional::validate(&[1, 2]).unwrap_err().kind, ErrorKind::InvalidData);
 }
 
-#[flat(wire_repr = "WireCommand")]
-#[derive(Debug, PartialEq)]
+#[flat]
+#[derive(Debug, PartialEq, flatty_repr::WireRepr)]
 enum Command {
     Stop,
     Toggle(Bool),

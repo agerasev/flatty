@@ -143,9 +143,27 @@ frame = Frame::from_init(command::init::Stop).unwrap();
 assert_eq!(frame.as_bytes(), [0; 5]);
 ```
 
-The macro compares field types as written. For a concrete enum with different types of equal size, `#[flat(as_bytes = true, unaligned = true, portable = true)]` asks the compiler to check that every variant fills the native layout without padding. Use `#[flat(wire_repr = "WireCommand")]` on `Command` to generate a separate wire type and conversions for `Copy + Wire` fields. Use `sized = false` when the occupied size should end at the active payload.
+The macro compares field types as written. For a concrete enum with different types of equal size, `#[flat(as_bytes = true, unaligned = true, portable = true)]` asks the compiler to check that every variant fills the native layout without padding. Use `sized = false` when the occupied size should end at the active payload.
 
 Use a `#[flat]` tuple struct for ordered fields. Native Rust tuples do not guarantee field order.
+
+### Separate wire representations
+
+Add `flatty-repr` alongside `flatty` to derive a wire companion for an ordinary Rust struct or enum. One import brings both the `WireRepr` trait and the derive macro into scope. The native value keeps its constructors and pattern matching. Only the companion needs a flat layout.
+
+```rust
+use flatty::Wire;
+use flatty_repr::WireRepr;
+
+#[derive(WireRepr)]
+enum Command { Stop, Set(u16) }
+
+let frame = WireCommand::from(Command::Set(0x1234));
+assert_eq!(frame.used_bytes(), [1, 0x34, 0x12]);
+assert!(matches!(Command::from(frame), Command::Set(0x1234)));
+```
+
+By default, the companion is named `WireCommand`. Override the name with `#[wire(name = "Packet")]`. The derive maps directly named multi-byte numbers to little-endian fields and `bool` to `wire::Bool`. Arrays are mapped element by element. Nested types use their own `WireRepr::Repr`. A sized `Wire` value represents itself, so explicitly big-endian fields keep their byte order. See [flatty-repr](repr/src/lib.rs) for generic bounds and examples.
 
 ### Shared memory
 
@@ -161,6 +179,7 @@ The stream adapters enforce `max_msg_len` and distinguish a clean end of stream 
 
 | Previous API | Current API |
 | --- | --- |
+| `#[flat(wire_repr = "WireCommand")]` | Use `#[derive(flatty_repr::WireRepr)]` on `Command`. Add `#[flat]` separately if the native type also needs a flat layout. |
 | `Message::new(init)` | Import `FlatLayout` and call `Message::from_init(init)`. |
 | `MessageInit`, `MessageInitSet`, `message_init::Set` | Use `message::Init` or the variant initializer `message::init::Set`. |
 | `MessageTag`, `MessageRef`, `MessageMut` | Match on `message::Tag`, `message::Ref`, `message::Mut`. For explicit view types use `<Message as FlatEnum>::Ref<'_>` or `<Message as FlatEnum>::Mut<'_>`. |

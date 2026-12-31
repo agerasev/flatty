@@ -30,14 +30,6 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
     }
 
     check_attrs(&input.attrs)?;
-    if let Some(name) = &info.wire_repr {
-        if info.wire {
-            return Err(Error::new_spanned(name, "wire and wire_repr are mutually exclusive"));
-        }
-        if !info.sized || !matches!(input.data, Data::Enum(_)) {
-            return Err(Error::new_spanned(name, "wire_repr requires a sized enum"));
-        }
-    }
     let mut default = None;
     match &input.data {
         Data::Struct(data) => {
@@ -148,10 +140,6 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
 ///   ignoring field names and order. This includes single-variant and fieldless
 ///   enums. Other sized wire enums use private storage for the largest
 ///   variant and initialize spare bytes to zero.
-/// + `wire_repr = "Name"` keeps a native sized enum and generates a separate
-///   fixed-width `Wire` type with `From` conversions in both directions.
-///   The original enum implements `Portable` and `Unaligned`. Its payload
-///   fields must implement `Copy + Wire` for the conversions.
 #[proc_macro_attribute]
 pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     let info = parse_macro_input!(attr as Info);
@@ -249,12 +237,6 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     let cast_impl = items::cast::impl_(&ctx, &input);
     let flat_impl = items::flat::impl_(&ctx, &input);
     let marker_impls = items::markers::impls(&ctx, &input);
-    let wire_repr = ctx
-        .info
-        .wire_repr
-        .as_ref()
-        .map(|name| items::wire_repr::generate(&input, name));
-
     TokenStream::from(quote! {
         #definition
         #proof
@@ -272,8 +254,15 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
         #cast_impl
         #flat_impl
         #marker_impls
-        #wire_repr
     })
+}
+
+/// Generate a separate wire representation. Re-exported by `flatty-repr`.
+#[proc_macro_derive(WireRepr, attributes(wire))]
+pub fn wire_repr(item: TokenStream) -> TokenStream {
+    items::wire_repr::generate(parse_macro_input!(item as DeriveInput))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
 }
 
 #[cfg(test)]

@@ -1,0 +1,13 @@
+[package]
+name = "flatty-repr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Generate Flatty wire representations for Rust structs and enums"
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+flatty.workspace = true
+flatty-macros.workspace = true

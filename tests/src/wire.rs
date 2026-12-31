@@ -223,7 +223,7 @@ fn clone_preserves_initialized_reserve_for_noncopy_payload() {
 fn generic_native_enum_can_opt_into_a_separate_wire_type() {
     use flatty::prelude::*;
 
-    #[flat(wire_repr = "WireChoice")]
+    #[derive(flatty_repr::WireRepr)]
     enum Choice<T> {
         None,
         Some(T),

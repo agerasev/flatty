@@ -45,4 +45,4 @@ flatty-wire = { workspace = true }
 flatty-containers = { workspace = true }
 
 [workspace]
-members = ["io", "tests"]
+members = ["io", "tests", "repr"]

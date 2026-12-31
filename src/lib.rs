@@ -234,25 +234,9 @@
 //! msg.storage.tag = message::Tag::Value;
 //! ```
 //!
-//! To keep native constructors and patterns, `wire_repr` can generate a
-//! separate wire type. Conversion initializes the reserved bytes. The original
-//! enum can still have uninitialized storage.
-//!
-//! ```
-//! use flatty::{flat, prelude::*};
-//! #[flat(wire_repr = "WireCommand")]
-//! enum Command { Stop, Start { count: u8 } }
-//! assert_eq!(WireCommand::from(Command::Stop).used_bytes(), [0, 0]);
-//! let value = WireCommand::from_bytes(&[1, 7]).unwrap();
-//! assert!(matches!(Command::from(*value), Command::Start { count: 7 }));
-//! ```
-//!
-//! ```compile_fail
-//! use flatty::{flat, prelude::*};
-//! #[flat(wire_repr = "WireCommand")]
-//! enum Command { Stop, Start(u8) }
-//! let _ = Command::Stop.as_bytes();
-//! ```
+//! For ordinary Rust structs and enums, the separate `flatty-repr` crate
+//! provides `#[derive(WireRepr)]`. It generates a wire type and conversions
+//! while leaving the original type's layout and constructors alone.
 //!
 //! A native multi-byte number has a target-dependent byte order.
 //!
