@@ -10,8 +10,9 @@
 //! * [`Portable`] means the layout and interpretation agree across platforms.
 //!
 //! Any type with all three automatically implements [`Wire`]. Use
-//! `#[flat(wire = true)]` to request all three, or set `as_bytes`,
-//! `unaligned` and `portable` individually.
+//! `#[flat(wire = true)]` to request all three and generate storage for
+//! payload enums. Set `as_bytes`, `unaligned` and `portable` individually
+//! to check the native layout instead.
 //!
 //! # Validation and byte views
 //!
@@ -113,16 +114,50 @@
 //! let _ = Message::Empty.as_bytes();
 //! ```
 //!
-//! For a sized [`Wire`] enum every variant must fill the representation.
-//! A dynamically sized enum can initialize unused storage in place.
+//! # Fixed-width wire enums
+//!
+//! A sized `#[flat(wire = true)]` enum with payloads uses private storage
+//! sized for its largest variant. The tag and the entire payload stay
+//! initialized, including when a shorter variant replaces a longer one.
+//! Use the generated initializers and views just as for an unsized enum.
+//!
+//! ```
+//! use flatty::{flat, prelude::*};
+//! #[flat(wire = true)]
+//! enum Message<T> { Empty, Value(T) }
+//!
+//! type Frame = Message<[u8; 3]>;
+//! let mut buf = [1, 2, 3, 4];
+//! let msg = Frame::from_mut_bytes(&mut buf).unwrap();
+//! if let MessageMut::Value(data) = msg.as_mut() {
+//!     data[1] = 7;
+//! }
+//! assert_eq!(msg.as_bytes(), [1, 2, 7, 4]);
+//! *msg = Frame::new(MessageInitEmpty).unwrap();
+//! assert_eq!(buf, [0; 4]);
+//! ```
+//!
+//! Every field must itself support byte access. A native enum with
+//! implicit padding cannot be used as a wire field.
+//!
+//! ```compile_fail
+//! #[flatty::flat(portable = true, unaligned = true)]
+//! enum Padded { Empty, Value(u8) }
+//! #[flatty::flat(wire = true)]
+//! enum Message { Wrapped(Padded) }
+//! ```
+//!
+//! Even code in the declaring module cannot change the tag independently.
 //!
 //! ```compile_fail
 //! #[flatty::flat(wire = true)]
 //! enum Message { Empty, Value(u8) }
+//! let mut msg = Message::new(MessageInitEmpty).unwrap();
+//! msg.storage.tag = MessageTag::Value;
 //! ```
 //!
-//! For a fixed-width protocol with unequal variant sizes, `wire_repr` generates
-//! a separate wire enum. Conversion initializes the reserved bytes. The original
+//! To keep native constructors and patterns, `wire_repr` can generate a
+//! separate wire type. Conversion initializes the reserved bytes. The original
 //! enum can still have uninitialized storage.
 //!
 //! ```

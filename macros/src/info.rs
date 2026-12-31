@@ -10,6 +10,7 @@ use syn::{
 pub struct Info {
     pub sized: bool,
     pub tag_type: Option<Ident>,
+    pub wire: bool,
     pub wire_repr: Option<Ident>,
     pub as_bytes: bool,
     pub unaligned: bool,
@@ -76,6 +77,7 @@ impl Parse for Info {
             unaligned: flag("unaligned", wire || wire_repr.is_some())?,
             portable: flag("portable", wire || wire_repr.is_some())?,
             default: flag("default", false)?,
+            wire,
             wire_repr,
         };
 

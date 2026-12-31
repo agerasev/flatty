@@ -70,7 +70,6 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
 
         let tag_type = ctx.idents.tag.as_ref().unwrap();
 
-        assert!(!ctx.info.sized);
         quote! {
             impl #generic_params #self_ident #generic_args
             #where_clause

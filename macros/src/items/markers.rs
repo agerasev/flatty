@@ -26,6 +26,11 @@ fn check_size(fields: &Fields, tag_size: TokenStream) -> TokenStream {
 }
 
 fn as_bytes_impl(ctx: &Context, input: &DeriveInput) -> TokenStream {
+    if ctx.info.sized && ctx.info.wire && ctx.c_like_enum == Some(false) {
+        // The private storage covers the full payload, including any spare
+        // bytes. Every field is byte-aligned and preserves initialization.
+        return marker_impl(input, quote! { ::flatty::AsBytes }, quote! {});
+    }
     let self_ident = &input.ident;
     let mut extra_bounds = quote! {};
     let mut checks = quote! {};

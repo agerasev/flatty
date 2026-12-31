@@ -31,8 +31,11 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
 
     check_attrs(&input.attrs)?;
     if let Some(name) = &info.wire_repr {
-        if !info.sized || !input.generics.params.is_empty() || !matches!(input.data, Data::Enum(_)) {
-            return Err(Error::new_spanned(name, "wire_repr requires a sized, non-generic enum"));
+        if info.wire {
+            return Err(Error::new_spanned(name, "wire and wire_repr are mutually exclusive"));
+        }
+        if !info.sized || !matches!(input.data, Data::Enum(_)) {
+            return Err(Error::new_spanned(name, "wire_repr requires a sized enum"));
         }
     }
     let mut default = None;
@@ -49,7 +52,9 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
             }
         }
         Data::Enum(data) => {
-            if !info.sized && items::enum_::is_c_like(input) {
+            let fieldless = items::enum_::is_c_like(input);
+            let needs_default = info.default && (!info.sized || (info.wire && !fieldless));
+            if !info.sized && fieldless {
                 return Err(Error::new_spanned(&input.ident, "an unsized enum needs a payload variant"));
             }
             if let Some(tag) = &info.tag_type {
@@ -60,7 +65,7 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
                     return Err(Error::new_spanned(tag, "portable or unaligned enums require a u8 tag"));
                 }
             }
-            if info.as_bytes && info.sized && !input.generics.params.is_empty() && !items::enum_::is_c_like(input) {
+            if info.as_bytes && !info.wire && info.sized && !input.generics.params.is_empty() && !fieldless {
                 return Err(Error::new_spanned(
                     &input.generics,
                     "cannot prove that every variant of a generic sized enum initializes all bytes",
@@ -68,7 +73,7 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
             }
             for (index, variant) in data.variants.iter().enumerate() {
                 check_attrs(&variant.attrs)?;
-                if !info.sized && info.default {
+                if needs_default {
                     for attr in variant.attrs.iter().filter(|a| a.path.is_ident("default")) {
                         if default.replace(index).is_some() {
                             return Err(Error::new_spanned(attr, "only one #[default] variant is allowed"));
@@ -82,7 +87,7 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
                     check_attrs(&field.attrs)?;
                 }
             }
-            if !info.sized && info.default && default.is_none() {
+            if needs_default && default.is_none() {
                 return Err(Error::new_spanned(
                     &input.ident,
                     "default = true requires a #[default] variant",
@@ -120,18 +125,22 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
 /// The following flags default to `false` and can be combined.
 ///
 /// + `as_bytes = true` implements `AsBytes`. All fields must implement `AsBytes`.
-///   Sized structs must have no padding. Every variant of a sized enum must fill
-///   the whole representation. Generic sized enums with payloads are unsupported.
+///   Sized structs must have no padding. For native sized enums each variant
+///   must fill the whole representation. Use `wire = true` for generic payloads.
 ///   Generic and dynamically sized structs with multiple fields require
 ///   `Unaligned` fields to rule out gaps.
 /// + `unaligned = true` implements `Unaligned`, requiring byte-aligned fields and a `u8` tag.
 /// + `portable = true` implements `Portable`, requiring platform-independent fields and a
 ///   `u8` tag. The representation may contain padding or inactive payload bytes.
-/// + `wire = true` enables all three flags, satisfying the blanket `Wire` implementation.
-/// + `wire_repr = "Name"` generates a separate fixed-width `Wire` enum with
-///   explicit reserved bytes and lossless `From` conversions of the payload.
-///   The original enum implements `Portable` and `Unaligned`. Requires a sized,
-///   non-generic enum with `Copy + Wire` fields.
+/// + `wire = true` enables all three properties. Payload enums use private
+///   storage and generated `Init`, `Ref` and `Mut` types. A sized wire enum
+///   reserves enough space for its largest variant and initializes spare
+///   bytes to zero. `Enum::new(init)` builds a value by emplacing it in that
+///   storage. Fieldless enums keep their native variants.
+/// + `wire_repr = "Name"` keeps a native sized enum and generates a separate
+///   fixed-width `Wire` type with `From` conversions in both directions.
+///   The original enum implements `Portable` and `Unaligned`. Its payload
+///   fields must implement `Copy + Wire` for the conversions.
 #[proc_macro_attribute]
 pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut ctx = Context {
@@ -140,7 +149,16 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
         c_like_enum: None,
         default_variant: None,
     };
-    let input = parse_macro_input!(item as DeriveInput);
+    let mut input = parse_macro_input!(item as DeriveInput);
+    let sized_wire_enum =
+        ctx.info.wire && ctx.info.sized && matches!(input.data, Data::Enum(_)) && !items::enum_::is_c_like(&input);
+    let mut derives = items::wire_value::Derives::default();
+    if sized_wire_enum {
+        derives = match items::wire_value::prepare(&mut ctx, &mut input) {
+            Ok(derives) => derives,
+            Err(error) => return error.into_compile_error().into(),
+        };
+    }
     ctx.default_variant = match check_layout(&ctx.info, &input) {
         Ok(default) => default,
         Err(error) => return error.into_compile_error().into(),
@@ -159,7 +177,7 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
                 ctx.c_like_enum = Some(false);
                 ctx.idents.tag = Some(format_ident!("{}Tag", input.ident));
             };
-            if !ctx.info.sized {
+            if !ctx.info.sized || sized_wire_enum {
                 ctx.idents.ref_ = Some(format_ident!("{}Ref", input.ident));
                 ctx.idents.mut_ = Some(format_ident!("{}Mut", input.ident));
             }
@@ -168,6 +186,8 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     };
     if !ctx.info.sized {
         ctx.idents.align_as = Some(format_ident!("{}AlignAs", input.ident));
+    }
+    if !ctx.info.sized || sized_wire_enum {
         ctx.idents.init = Some(format_ident!("{}Init", input.ident));
     }
 
@@ -213,7 +233,7 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         }
         Data::Enum(_) => {
-            if ctx.info.sized {
+            if ctx.info.sized && !sized_wire_enum {
                 let tag_type = ctx.info.tag_type.as_ref().unwrap();
                 let derive_default = if ctx.info.default {
                     quote! { #[derive(Default)] }
@@ -234,30 +254,36 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
                     #tag_struct
                 }
             } else {
-                let struct_ = items::unsized_enum::struct_(&ctx, &input);
-                let align_as_struct = items::align_as::struct_(&ctx, &input);
+                let struct_ = if sized_wire_enum {
+                    items::sized_enum::struct_(&ctx, &input)
+                } else {
+                    items::unsized_enum::struct_(&ctx, &input)
+                };
+                let align_as_struct = (!ctx.info.sized).then(|| items::align_as::struct_(&ctx, &input));
                 let tag_struct = items::tag::struct_(&ctx, &input, false);
-                let ref_struct = items::unsized_enum::ref_struct(&ctx, &input);
-                let mut_struct = items::unsized_enum::mut_struct(&ctx, &input);
+                let ref_struct = items::enum_::ref_struct(&ctx, &input);
+                let view_attrs = derives.view_attrs();
+                let mut_struct = items::enum_::mut_struct(&ctx, &input);
                 let init_struct = items::init::struct_(&ctx, &input);
 
                 let tag_impl = items::tag::impl_(&ctx, &input);
-                let ref_impl = items::unsized_enum::ref_impl(&ctx, &input);
-                let mut_impl = items::unsized_enum::mut_impl(&ctx, &input);
+                let ref_impl = items::enum_::ref_impl(&ctx, &input);
+                let mut_impl = items::enum_::mut_impl(&ctx, &input);
                 let init_impl = items::init::impl_(&ctx, &input);
 
-                let base_impl = items::base::impl_(&ctx, &input);
-                let default_impl = if ctx.info.default {
-                    items::init::impl_default(&ctx, &input)
+                let base_impl = if sized_wire_enum {
+                    items::wire_value::impls(&ctx, &input, &derives)
                 } else {
-                    quote! {}
+                    items::base::impl_(&ctx, &input)
                 };
+                let default_impl = (!ctx.info.sized && ctx.info.default).then(|| items::init::impl_default(&ctx, &input));
 
                 quote! {
                     #struct_
 
                     #align_as_struct
                     #tag_struct
+                    #view_attrs
                     #ref_struct
                     #mut_struct
                     #init_struct

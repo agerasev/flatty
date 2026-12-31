@@ -149,10 +149,20 @@ pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
             let namespace = if let Visibility::Inherited = vis {
                 quote! {}
             } else {
+                // A restricted visibility is relative to the declaring module.
+                // Re-exporting from its child adds one more level of `super`.
+                let export = match vis {
+                    Visibility::Restricted(r) if r.path.is_ident("self") => quote!(pub(super)),
+                    Visibility::Restricted(r) if r.path.segments[0].ident == "super" => {
+                        let path = &r.path;
+                        quote!(pub(in super::#path))
+                    }
+                    _ => quote!(#vis),
+                };
                 quote! {
                     #[allow(unused_imports)]
                     #vis mod #namespace_name {
-                        pub use super::{
+                        #export use super::{
                             #namespace_items
                         };
                     }
@@ -216,52 +226,38 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
         }
         Data::Enum(data) => {
             let tag_ident = ctx.idents.tag.as_ref().unwrap();
-            let items = data.variants.iter().enumerate().fold(quote! {}, |accum, (idx, var)| {
+            let items = data.variants.iter().enumerate().map(|(idx, var)| {
                 let ident = &var.ident;
-                let get_item = |i: usize, _: &Field| {
-                    let name = format_ident!("__flatty_field_{}", i);
-                    quote! { #name }
-                };
-                let set_tag = quote! {
-                    unsafe {
-                        <#tag_ident as ::flatty::Emplacer<#tag_ident>>::emplace_unchecked(#tag_ident::#ident, __flatty_bytes)?;
-                    }
-                };
+                let members = var.fields.iter().enumerate().map(|(i, f)| base::member(f, i));
+                let bindings = (0..var.fields.len())
+                    .map(|i| format_ident!("__flatty_field_{i}"))
+                    .collect::<Vec<_>>();
                 let layout = base::layout_ident(idx);
-                let body = collect_fields(&var.fields, quote! { <#self_ident #self_args>::#layout }, get_item);
-                let pat_body = var
-                    .fields
-                    .iter()
-                    .enumerate()
-                    .map(|(i, f)| {
-                        let name = get_item(i, f);
-                        match &f.ident {
-                            Some(field) => quote! { #field: #name },
-                            None => name,
-                        }
-                    })
-                    .fold(quote! {}, |accum, ident| quote! { #accum #ident, });
-                let pat = match var.fields {
-                    Fields::Unit => quote! {},
-                    Fields::Unnamed(..) => quote! { (#pat_body) },
-                    Fields::Named(..) => quote! { { #pat_body } },
-                };
+                let limit = ctx.info.sized.then(|| {
+                    quote! {
+                        // A custom initializer for the last field must not see the reserve.
+                        let __flatty_bytes = &mut __flatty_bytes[..<#self_ident #self_args>::#layout.min_size];
+                    }
+                });
+                let body = collect_fields(&var.fields, quote! { <#self_ident #self_args>::#layout }, |i, _| {
+                    let binding = &bindings[i];
+                    quote! { #binding }
+                });
                 quote! {
-                    #accum
-                    #init_ident::#ident #pat => {
-                        #set_tag
+                    #init_ident::#ident { #(#members: #bindings,)* } => {
+                        unsafe {
+                            <#tag_ident as ::flatty::Emplacer<#tag_ident>>::emplace_unchecked(
+                                #tag_ident::#ident, __flatty_bytes,
+                            )?;
+                        }
                         let __flatty_offset = <#self_ident #self_args>::DATA_OFFSET;
                         let __flatty_bytes = &mut __flatty_bytes[__flatty_offset..];
+                        #limit
                         #body
                     }
                 }
             });
-
-            quote! {
-                match self {
-                    #items
-                }
-            }
+            quote! { match self { #(#items),* } }
         }
         _ => unimplemented!(),
     };
@@ -336,6 +332,17 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
         }
     }
 
+    let len = if ctx.info.sized {
+        // Do not touch the next frame when given a longer destination.
+        quote! { ::core::mem::size_of::<#self_ident #self_args>() }
+    } else {
+        quote! {
+            ::flatty::utils::floor_mul(
+                <[_]>::len(__flatty_bytes),
+                <#self_ident #self_args as ::flatty::traits::FlatLayout>::ALIGN,
+            )
+        }
+    };
     let init_args = make_args(init_params.iter().flatten());
     let all_params = extend_params(&input.generics, init_params.iter().flatten());
     // A unit variant or a short payload may leave any amount of unused space.
@@ -357,10 +364,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
                 self,
                 __flatty_bytes: &'__flatty_a mut [::core::mem::MaybeUninit<::core::primitive::u8>],
             ) -> ::core::result::Result<&'__flatty_a mut #self_ident #self_args, ::flatty::Error> {
-                let len = ::flatty::utils::floor_mul(
-                    <[_]>::len(__flatty_bytes),
-                    <#self_ident #self_args as ::flatty::traits::FlatLayout>::ALIGN,
-                );
+                let len = #len;
                 let __flatty_bytes = &mut __flatty_bytes[..len];
                 #initialize_storage
                 #body

@@ -1,22 +1,42 @@
-use crate::items::base::member;
+use crate::items::{base::member, enum_::is_c_like};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use syn::{Data, DeriveInput};
+use syn::{parse_quote, Data, DeriveInput};
 
-/// Keep the tag, field order and fixed width of the original enum. Moving the
-/// native enum can discard unused payload bytes, so convert field by field.
+/// Keep an ordinary native enum alongside a generated wire type. Convert
+/// field by field because a move of the native enum can discard unused bytes.
 pub fn generate(input: &DeriveInput, wire: &Ident) -> TokenStream {
     let Data::Enum(data) = &input.data else { unreachable!() };
-    let vis = &input.vis;
     let native = &input.ident;
-    let mut variants = TokenStream::new();
+    let mut companion = input.clone();
+    companion.ident = wire.clone();
+    companion.attrs.clear();
+    let Data::Enum(companion_data) = &mut companion.data else {
+        unreachable!()
+    };
+    for variant in &mut companion_data.variants {
+        variant.attrs.clear();
+        for field in &mut variant.fields {
+            field.attrs.clear();
+            let ty = &field.ty;
+            companion.generics.make_where_clause().predicates.push(parse_quote! {
+                #ty: ::flatty::Wire + ::core::marker::Copy
+            });
+        }
+    }
+
     let mut encode = TokenStream::new();
     let mut decode = TokenStream::new();
+    let view = format_ident!("{wire}Ref");
+    let fieldless = is_c_like(input);
     for variant in &data.variants {
         let name = &variant.ident;
-        let types = variant.fields.iter().map(|field| &field.ty);
-        let sizes = types.clone();
-        let reserved = quote! { ::core::mem::size_of::<#native>() - 1 #(- ::core::mem::size_of::<#sizes>())* };
+        if fieldless {
+            encode.extend(quote! { #native::#name {} => Self::#name {}, });
+            decode.extend(quote! { #wire::#name {} => Self::#name {}, });
+            continue;
+        }
+        let init = format_ident!("{wire}Init{name}");
         let fields = variant
             .fields
             .iter()
@@ -24,28 +44,30 @@ pub fn generate(input: &DeriveInput, wire: &Ident) -> TokenStream {
             .map(|(i, f)| member(f, i))
             .collect::<Vec<_>>();
         let values = (0..fields.len()).map(|i| format_ident!("__field_{i}")).collect::<Vec<_>>();
-        variants.extend(quote! { #name(#(#types,)* [::core::primitive::u8; #reserved]), });
         encode.extend(quote! {
-            #native::#name { #(#fields: #values,)* } => #wire::#name(#(#values,)* [0; #reserved]),
+            #native::#name { #(#fields: #values,)* } =>
+                Self::new(#init { #(#fields: #values,)* }).expect("sized fields fit in their variant"),
         });
         decode.extend(quote! {
-            #wire::#name(#(#values,)* _) => #native::#name { #(#fields: #values,)* },
+            #view::#name { #(#fields: #values,)* } => Self::#name { #(#fields: *#values,)* },
         });
     }
+    let borrow = (!fieldless).then(|| quote!(.as_ref()));
+    let (params, args, bounds) = companion.generics.split_for_impl();
     quote! {
         #[doc = concat!("Fixed-width wire representation of [`", stringify!(#native), "`].")]
         #[::flatty::flat(wire = true)]
         #[derive(Clone, Copy)]
-        #vis enum #wire { #variants }
+        #companion
 
-        impl ::core::convert::From<#native> for #wire {
-            fn from(value: #native) -> Self {
+        impl #params ::core::convert::From<#native #args> for #wire #args #bounds {
+            fn from(value: #native #args) -> Self {
                 match value { #encode }
             }
         }
-        impl ::core::convert::From<#wire> for #native {
-            fn from(value: #wire) -> Self {
-                match value { #decode }
+        impl #params ::core::convert::From<#wire #args> for #native #args #bounds {
+            fn from(value: #wire #args) -> Self {
+                match value #borrow { #decode }
             }
         }
     }

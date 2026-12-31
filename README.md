@@ -39,7 +39,7 @@ Flat types can provide three independent guarantees.
 | `Unaligned` | The value can start at any byte address. | `unaligned = true` |
 | `Portable` | Layout and interpretation agree across platforms. | `portable = true` |
 
-A type with all three automatically implements `Wire`. Use `#[flat(wire = true)]` to request all three guarantees together.
+A type with all three automatically implements `Wire`. Use `#[flat(wire = true)]` to request all three guarantees together. For payload enums this also generates storage and field views.
 
 `AsBytes` provides `as_bytes()`, `from_mut_bytes()` and `new_in_place_bytes()`. Its unsafe `as_mut_bytes()` method requires the caller to preserve the value's validity. For dynamically sized types the byte view includes spare capacity. For a `Wire` message, `value.used_bytes()` returns just the occupied part.
 
@@ -95,9 +95,32 @@ The same validator accepts `&[MaybeUninit<u8>]` through unsafe `validate_uninit`
 
 Native numbers such as `u32` implement `AsBytes`. Their byte order and alignment depend on the target. For wire formats, use `u8` or the types in `flatty::wire`, such as `wire::Bool`, `wire::le::U32` and `wire::be::F64`. The traits live in `flatty-base` and are re-exported by `flatty`. The `flatty-wire` crate provides the concrete wire types.
 
-A portable enum can have unused payload bytes. For `AsBytes`, the macro checks that every variant of a sized enum fills the entire representation and rejects generic payload enums where it cannot prove this. Use `#[flat(sized = false, wire = true)]` for variable payload sizes.
+### Wire enums
 
-For a fixed-width protocol, `#[flat(wire_repr = "WireCommand")]` on a sized enum `Command` generates a separate `WireCommand`. Its variants include explicit reserved bytes. `WireCommand::from(command)` zeroes those bytes and `Command::from(wire_command)` ignores them. The original type keeps its ordinary variants and may still have uninitialized bytes. The option supports non-generic enums whose fields implement `Copy + Wire`.
+A sized `#[flat(wire = true)]` payload enum stores a one-byte tag and enough space for the largest variant. Rust determines that size separately for each set of type arguments. Construction zeroes unused bytes. Validation accepts arbitrary initialized values in those bytes and checks the active fields. Moving or copying a message preserves its entire representation.
+
+```rust
+use flatty::{flat, prelude::*};
+
+#[flat(wire = true)]
+enum Command<T> {
+    Stop,
+    Set(T),
+}
+
+type Frame = Command<[u8; 4]>;
+let mut frame = Frame::new(CommandInitSet([1u8, 2, 3, 4])).unwrap();
+if let CommandMut::Set(value) = frame.as_mut() {
+    value[0] = 7;
+}
+assert_eq!(frame.as_bytes(), [1, 7, 2, 3, 4]);
+frame = Frame::new(CommandInitStop).unwrap();
+assert_eq!(frame.as_bytes(), [0; 5]);
+```
+
+Sized and dynamically sized wire enums both support `tag()`, `as_ref()`, `as_mut()` and in-place initializers. Use `sized = false` when the occupied size should end at the active payload. Fieldless enums retain native syntax.
+
+To keep native variant constructors and pattern matching for a sized payload enum, use `#[flat(wire_repr = "WireCommand")]` on `Command`. This generates a separate wire type and conversions for `Copy + Wire` fields. If the native enum already has no padding and every variant fills the layout, `#[flat(as_bytes = true, unaligned = true, portable = true)]` checks the native representation and makes it `Wire` directly.
 
 Use a `#[flat]` tuple struct for ordered fields. Native Rust tuples do not guarantee field order.
 
