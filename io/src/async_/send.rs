@@ -49,22 +49,23 @@ impl<B: AsyncWriteBuffer + ?Sized> Future for Alloc<'_, B> {
     }
 }
 
-/// Sends portable messages directly from an initialized byte buffer.
+/// Sends [`Wire`] messages directly from an initialized byte buffer.
 ///
 /// ```compile_fail
-/// #[flatty::flat]
-/// struct Padded { a: u8, b: u16 }
+/// #[flatty::flat(portable = true, unaligned = true)]
+/// enum Message { Empty, Value(u8) }
 ///
 /// fn send<B: flatty_io::AsyncWriteBuffer>(buffer: B) {
-///     let _ = flatty_io::AsyncSender::<Padded, B>::new(buffer);
+///     // The empty variant leaves a payload byte uninitialized.
+///     let _ = flatty_io::AsyncSender::<Message, B>::new(buffer);
 /// }
 /// ```
-pub struct Sender<M: Portable + ?Sized, B: AsyncWriteBuffer> {
+pub struct Sender<M: Wire + ?Sized, B: AsyncWriteBuffer> {
     pub(crate) buffer: B,
     _ghost: PhantomData<M>,
 }
 
-impl<M: Portable + ?Sized, B: AsyncWriteBuffer> Sender<M, B> {
+impl<M: Wire + ?Sized, B: AsyncWriteBuffer> Sender<M, B> {
     pub fn new(buf_send: B) -> Self {
         Self {
             buffer: buf_send,
@@ -77,29 +78,29 @@ impl<M: Portable + ?Sized, B: AsyncWriteBuffer> Sender<M, B> {
 pub type IoSender<M, P> = Sender<M, IoBuffer<P>>;
 
 #[cfg(feature = "io")]
-impl<M: Portable + ?Sized, P: AsyncWrite + Unpin> IoSender<M, P> {
+impl<M: Wire + ?Sized, P: AsyncWrite + Unpin> IoSender<M, P> {
     pub fn io(pipe: P, max_msg_len: usize) -> Self {
         Self::new(IoBuffer::new(pipe, 2 * max_msg_len.max(M::MIN_SIZE), M::ALIGN))
     }
 }
 
-impl<M: Portable + ?Sized, B: AsyncWriteBuffer> Sender<M, B> {
+impl<M: Wire + ?Sized, B: AsyncWriteBuffer> Sender<M, B> {
     pub async fn alloc(&mut self) -> Result<UninitSendGuard<'_, M, B>, SendError<B::Error>> {
         self.buffer.alloc().await?;
         Ok(UninitSendGuard::new(&mut self.buffer))
     }
 }
 
-impl<'a, M: Portable + ?Sized, B: AsyncWriteBuffer> SendGuard<'a, M, B> {
+impl<'a, M: Wire + ?Sized, B: AsyncWriteBuffer> SendGuard<'a, M, B> {
     pub fn send(self) -> B::WriteAll<'a> {
         let size = self.size();
         self.buffer.write_all(size)
     }
 }
 
-impl<M: Portable + ?Sized, B: AsyncWriteBuffer, const INIT: bool> Unpin for SendGuard<'_, M, B, INIT> {}
+impl<M: Wire + ?Sized, B: AsyncWriteBuffer, const INIT: bool> Unpin for SendGuard<'_, M, B, INIT> {}
 
-pub struct SendGuard<'a, M: Portable + ?Sized, B: AsyncWriteBuffer + 'a, const INIT: bool = true> {
+pub struct SendGuard<'a, M: Wire + ?Sized, B: AsyncWriteBuffer + 'a, const INIT: bool = true> {
     pub(crate) buffer: &'a mut B,
     _ghost: PhantomData<M>,
 }
@@ -107,7 +108,7 @@ pub struct SendGuard<'a, M: Portable + ?Sized, B: AsyncWriteBuffer + 'a, const I
 /// A guard whose bytes are initialized but may not yet contain a valid message.
 pub type UninitSendGuard<'a, M, B> = SendGuard<'a, M, B, false>;
 
-impl<'a, M: Portable + ?Sized, B: AsyncWriteBuffer + 'a> UninitSendGuard<'a, M, B> {
+impl<'a, M: Wire + ?Sized, B: AsyncWriteBuffer + 'a> UninitSendGuard<'a, M, B> {
     pub(crate) fn new(buffer: &'a mut B) -> Self {
         Self {
             buffer,
@@ -138,20 +139,20 @@ impl<'a, M: Portable + ?Sized, B: AsyncWriteBuffer + 'a> UninitSendGuard<'a, M, 
     }
 }
 
-impl<'a, M: Portable + FlatDefault + ?Sized, B: AsyncWriteBuffer + 'a> UninitSendGuard<'a, M, B> {
+impl<'a, M: Wire + FlatDefault + ?Sized, B: AsyncWriteBuffer + 'a> UninitSendGuard<'a, M, B> {
     pub fn default_in_place(self) -> Result<SendGuard<'a, M, B>, flatty::Error> {
         self.new_in_place(M::default_emplacer())
     }
 }
 
-impl<'a, M: Portable + ?Sized, B: AsyncWriteBuffer + 'a> Deref for SendGuard<'a, M, B> {
+impl<'a, M: Wire + ?Sized, B: AsyncWriteBuffer + 'a> Deref for SendGuard<'a, M, B> {
     type Target = M;
     fn deref(&self) -> &M {
         unsafe { M::from_bytes_unchecked(self.buffer) }
     }
 }
 
-impl<'a, M: Portable + ?Sized, B: AsyncWriteBuffer + 'a> DerefMut for SendGuard<'a, M, B> {
+impl<'a, M: Wire + ?Sized, B: AsyncWriteBuffer + 'a> DerefMut for SendGuard<'a, M, B> {
     fn deref_mut(&mut self) -> &mut M {
         unsafe { M::from_mut_bytes_unchecked(self.buffer) }
     }

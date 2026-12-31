@@ -1,19 +1,19 @@
 use crate::{
     error::Error,
-    traits::{FlatSized, FlatUnsized, Portable},
+    traits::{AsBytes, FlatSized, FlatUnsized},
     utils::mem::{check_align_and_min_size, slice_ptr_len},
 };
 use core::mem::MaybeUninit;
 
 /// In-place initializer of a flat type.
 ///
-/// Use [`from_fn`] to write a custom portable initializer in safe Rust.
+/// Use [`from_fn`] to write a custom initializer for an [`AsBytes`] type in safe Rust.
 ///
 /// # Safety
 ///
 /// On success the entire value at the start of the supplied storage must be
 /// valid for the metadata computed by `T::ptr_from_bytes`. Return a reference
-/// to that value. For a [`crate::traits::Portable`] target, never deinitialize
+/// to that value. For an [`AsBytes`] target, never deinitialize
 /// any previously initialized byte, even on error or unwind.
 pub unsafe trait Emplacer<T: FlatUnsized + ?Sized>: Sized {
     /// # Safety
@@ -27,7 +27,7 @@ pub unsafe trait Emplacer<T: FlatUnsized + ?Sized>: Sized {
         unsafe { self.emplace_unchecked(bytes) }
     }
 
-    /// Initialize a portable value in an initialized byte buffer.
+    /// Initialize an [`AsBytes`] value in an initialized byte buffer.
     ///
     /// An error may change the contents, but all bytes remain initialized.
     ///
@@ -40,23 +40,28 @@ pub unsafe trait Emplacer<T: FlatUnsized + ?Sized>: Sized {
     /// assert_eq!(bytes, [43, 0]);
     /// ```
     ///
-    /// ```compile_fail
+    /// Native integers also work when the buffer meets their alignment.
+    ///
+    /// ```
     /// use flatty_base::emplacer::Emplacer;
-    /// // Native multi-byte integers are not portable.
-    /// 42u16.emplace_bytes(&mut [0; 2]).unwrap();
+    /// #[repr(align(2))]
+    /// struct Buffer([u8; 2]);
+    /// let mut buf = Buffer([0; 2]);
+    /// 42u16.emplace_bytes(&mut buf.0).unwrap();
+    /// assert_eq!(buf.0, 42u16.to_ne_bytes());
     /// ```
     fn emplace_bytes(self, bytes: &mut [u8]) -> Result<&mut T, Error>
     where
-        T: Portable,
+        T: AsBytes,
     {
-        // SAFETY: Emplacers for portable targets preserve initialization on
+        // SAFETY: Emplacers for AsBytes targets preserve initialization on
         // every exit, and subsequent safe mutations of T preserve it too.
         let storage = unsafe { &mut *(bytes as *mut [u8] as *mut [MaybeUninit<u8>]) };
         self.emplace(storage)
     }
 }
 
-/// Create a portable initializer from a safe byte writer.
+/// Create an initializer for an [`AsBytes`] type from a safe byte writer.
 ///
 /// The writer receives the zeroed storage of `T`, including spare capacity for
 /// dynamically sized types. After the writer succeeds, the destination is
@@ -74,7 +79,7 @@ pub unsafe trait Emplacer<T: FlatUnsized + ?Sized>: Sized {
 /// init.emplace_bytes(&mut buf).unwrap();
 /// assert_eq!(buf, [0, 9, 1]);
 /// ```
-pub fn from_fn<T: Portable + ?Sized>(write: impl FnOnce(&mut [u8]) -> Result<(), Error>) -> impl Emplacer<T> {
+pub fn from_fn<T: AsBytes + ?Sized>(write: impl FnOnce(&mut [u8]) -> Result<(), Error>) -> impl Emplacer<T> {
     FromFn(write)
 }
 
@@ -82,7 +87,7 @@ struct FromFn<F>(F);
 
 // SAFETY: The writer can only modify initialized bytes. Validation establishes
 // the validity of the value at the start of the supplied storage.
-unsafe impl<T: Portable + ?Sized, F: FnOnce(&mut [u8]) -> Result<(), Error>> Emplacer<T> for FromFn<F> {
+unsafe impl<T: AsBytes + ?Sized, F: FnOnce(&mut [u8]) -> Result<(), Error>> Emplacer<T> for FromFn<F> {
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut T, Error> {
         // Compute the backing length from pointer metadata alone. A sized
         // value may occupy only a prefix of the caller's buffer.

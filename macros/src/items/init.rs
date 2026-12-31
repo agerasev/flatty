@@ -373,9 +373,10 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     let init_args = make_args(init_params.iter().flatten());
     let all_params = extend_params(self_params, init_params.iter().flatten());
     // A unit variant or a short payload may leave any amount of unused space.
-    // Portable exposes the complete storage as initialized bytes.
-    let initialize_storage = if ctx.info.portable && matches!(input.data, Data::Enum(_)) {
-        quote! { __flatty_bytes.fill(::core::mem::MaybeUninit::new(0)); }
+    // AsBytes exposes the complete storage as initialized bytes. In a DST
+    // struct the AsBytes field bounds rule out gaps between fields.
+    let initialize_storage = if ctx.info.as_bytes && matches!(input.data, Data::Enum(_)) {
+        quote! { <[_]>::fill(__flatty_bytes, ::core::mem::MaybeUninit::new(0)); }
     } else {
         quote! {}
     };
@@ -391,7 +392,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
                 __flatty_bytes: &'__flatty_a mut [::core::mem::MaybeUninit<::core::primitive::u8>],
             ) -> ::core::result::Result<&'__flatty_a mut #self_ident<#self_args>, ::flatty::Error> {
                 let len = ::flatty::utils::floor_mul(
-                    __flatty_bytes.len(),
+                    <[_]>::len(__flatty_bytes),
                     <#self_ident<#self_args> as ::flatty::traits::FlatBase>::ALIGN,
                 );
                 let __flatty_bytes = &mut __flatty_bytes[..len];

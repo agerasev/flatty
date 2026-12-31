@@ -41,14 +41,14 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<()> {
                 if !matches!(tag.to_string().as_str(), "u8" | "u16" | "u32") {
                     return Err(Error::new_spanned(tag, "expected u8, u16 or u32"));
                 }
-                if info.portable && tag != "u8" {
-                    return Err(Error::new_spanned(tag, "portable enums require a u8 tag"));
+                if (info.portable || info.unaligned) && tag != "u8" {
+                    return Err(Error::new_spanned(tag, "portable or unaligned enums require a u8 tag"));
                 }
             }
-            if info.portable && info.sized && !input.generics.params.is_empty() && !items::enum_::is_c_like(input) {
+            if info.as_bytes && info.sized && !input.generics.params.is_empty() && !items::enum_::is_c_like(input) {
                 return Err(Error::new_spanned(
                     &input.generics,
-                    "cannot prove equal payload sizes for a generic portable enum",
+                    "cannot prove that every variant of a generic sized enum initializes all bytes",
                 ));
             }
             for variant in &data.variants {
@@ -87,9 +87,19 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<()> {
 /// + `sized: bool`, optional, `true` by default. Whether structure is sized or not.
 /// + `tag_type: str`, for `enum` declaration only, optional, `"u8"` by default.
 ///   The type used for enum variant index. Possible values: `"u8"`, `"u16"`, `"u32"`.
-/// + `portable: bool`, optional, `false` by default. Requires portable fields and a byte-sized tag.
-///   Sized enums with payloads must be non-generic and use every byte in every variant.
 /// + `default: bool`, optional, `false` by default. Whether to create default constructors (see `FlatDefault`).
+///
+/// The following flags default to `false` and can be combined.
+///
+/// + `as_bytes = true` implements `AsBytes`. All fields must implement `AsBytes`.
+///   Sized structs must have no padding. Every variant of a sized enum must fill
+///   the whole representation. Generic sized enums with payloads are unsupported.
+///   Generic and dynamically sized structs with multiple fields require
+///   `Unaligned` fields to rule out gaps.
+/// + `unaligned = true` implements `Unaligned`, requiring byte-aligned fields and a `u8` tag.
+/// + `portable = true` implements `Portable`, requiring platform-independent fields and a
+///   `u8` tag. The representation may contain padding or inactive payload bytes.
+/// + `wire = true` enables all three flags, satisfying the blanket `Wire` implementation.
 #[proc_macro_attribute]
 pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut ctx = Context {
@@ -242,11 +252,7 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     let base_self_impl = items::base::self_impl(&ctx, &input);
     let cast_impl = items::cast::impl_(&ctx, &input);
     let flat_impl = items::flat::impl_(&ctx, &input);
-    let portable_impl = if ctx.info.portable {
-        items::portable::impl_(&ctx, &input)
-    } else {
-        quote! {}
-    };
+    let marker_impls = items::markers::impls(&ctx, &input);
 
     TokenStream::from(quote! {
         #specific
@@ -254,6 +260,6 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
         #base_self_impl
         #cast_impl
         #flat_impl
-        #portable_impl
+        #marker_impls
     })
 }

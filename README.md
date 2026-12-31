@@ -31,12 +31,22 @@ Also the crate can be used without `std` and even `alloc`.
 
 A `Flat` value can contain uninitialized padding, including bytes left unused by an enum variant. Its `as_uninit_bytes()` method returns `&[MaybeUninit<u8>]`, which lets you copy the representation without reading those bytes.
 
-A `Portable` value has a fully initialized representation. It supports `as_bytes()`, `from_mut_bytes()` and `new_in_place_bytes()`. Its unsafe `as_mut_bytes()` method requires the caller to preserve the value's validity. For dynamically sized types the byte view includes spare capacity. Use `&value.as_bytes()[..value.size()]` to send just the occupied part.
+Flat types can provide three independent guarantees.
+
+| Trait | Guarantee | Macro option |
+| --- | --- | --- |
+| `AsBytes` | Every byte stays initialized, including spare capacity. | `as_bytes = true` |
+| `Unaligned` | The value can start at any byte address. | `unaligned = true` |
+| `Portable` | Layout and interpretation agree across platforms. | `portable = true` |
+
+A type with all three automatically implements `Wire`. Use `#[flat(wire = true)]` to request all three guarantees together.
+
+`AsBytes` provides `as_bytes()`, `from_mut_bytes()` and `new_in_place_bytes()`. Its unsafe `as_mut_bytes()` method requires the caller to preserve the value's validity. For dynamically sized types the byte view includes spare capacity. Use `&value.as_bytes()[..value.size()]` to send just the occupied part.
 
 ```rust
-use flatty::{flat, portable::le, prelude::*};
+use flatty::{flat, prelude::*, wire::le};
 
-#[flat(portable = true)]
+#[flat(wire = true)]
 struct Header {
     kind: u8,
     len: le::U16,
@@ -60,10 +70,10 @@ To do this we can use so-called emplacer - something that can initialize object 
 
 Use `new_in_place` or `default_in_place` with `&mut [MaybeUninit<u8>]`. With the `alloc` feature, `AlignedBytes::new(size, align)` provides such storage. Use `AlignedBytes::zeroed` or `AlignedBytes::from_slice` when you need an initialized buffer instead.
 
-For a portable target, call `emplacer.emplace_bytes(&mut buf)` directly on initialized bytes. To write a custom initializer in safe Rust, use `emplacer::from_fn`. It zeroes the target's storage, calls your writer and validates the result. If the writer fails, the buffer remains initialized but its contents may have changed.
+For an `AsBytes` target, call `emplacer.emplace_bytes(&mut buf)` directly on initialized bytes. To write a custom initializer in safe Rust, use `emplacer::from_fn`. It checks alignment and size, zeroes the target's storage, calls your writer and validates the result. If the writer fails, the buffer remains initialized but its contents may have changed.
 
 ```rust
-use flatty::{emplacer::from_fn, portable::Bool, Emplacer};
+use flatty::{emplacer::from_fn, wire::Bool, Emplacer};
 
 let mut buf = [0u8; 1];
 let init = from_fn::<Bool>(|bytes| {
@@ -77,13 +87,15 @@ For fallible replacement, end the existing borrow and call `new_in_place` again 
 
 ### Validation
 
-`validate(&[u8])` and `from_bytes(&[u8])` are safe for all flat types. They check alignment, size and validity, including enum tags, booleans and container lengths. The latter returns a shared reference. Only portable types can also borrow initialized input mutably. Assigning a padded struct through a mutable reference can deinitialize bytes even in a zero-filled buffer.
+`validate(&[u8])` and `from_bytes(&[u8])` are safe for all flat types. They check alignment, size and validity, including enum tags, booleans and container lengths. The latter returns a shared reference. Mutable borrowing of initialized input requires `AsBytes`. Assigning a padded struct through a mutable reference can deinitialize bytes even in a zero-filled buffer.
 
-The same validator accepts `&[MaybeUninit<u8>]` through unsafe `validate_uninit`. The caller must know that the fields selected by the representation are initialized, including the tag and lengths themselves. Padding may remain uninitialized. Any storage required by the type must be initialized, including all spare capacity of portable types. This also applies to `from_uninit_bytes` and `from_mut_uninit_bytes`. The `_unchecked` casts additionally require correct layout and valid contents.
+The same validator accepts `&[MaybeUninit<u8>]` through unsafe `validate_uninit`. The caller must know that the fields selected by the representation are initialized, including the tag and lengths themselves. Padding may remain uninitialized unless the type requires otherwise. For `AsBytes` the entire backing range must be initialized. This also applies to `from_uninit_bytes` and `from_mut_uninit_bytes`. The `_unchecked` casts additionally require correct layout and valid contents.
 
 ### Portability
 
-Use `#[flat(portable = true)]` with byte-aligned portable fields such as `u8`, `portable::Bool` and `portable::le::U32`. The representation is independent of byte order, alignment and address width. Portable enums require a `u8` tag. For a sized enum with payloads, the macro checks that every variant fills the entire representation and rejects generic payload enums where it cannot prove this. Use `#[flat(sized = false, portable = true)]` for variable payload sizes.
+Native numbers such as `u32` implement `AsBytes`. Their byte order and alignment depend on the target. For wire formats, use `u8` or the types in `flatty::wire`, such as `wire::Bool`, `wire::le::U32` and `wire::be::F64`. The traits live in `flatty-base` and are re-exported by `flatty`. The `flatty-wire` crate provides the concrete wire types.
+
+When migrating, change `#[flat(portable = true)]` to `#[flat(wire = true)]` to keep all three guarantees. The `portable` flag now requests only a platform-independent representation. A portable enum can have unused payload bytes. For `AsBytes`, the macro checks that every variant of a sized enum fills the entire representation and rejects generic payload enums where it cannot prove this. Use `#[flat(sized = false, wire = true)]` for variable payload sizes.
 
 Use a `#[flat]` tuple struct for ordered fields. Native Rust tuples do not guarantee field order.
 

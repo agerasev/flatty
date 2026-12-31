@@ -1,4 +1,4 @@
-use crate::Portable;
+use crate::{AsBytes, Portable, Unaligned};
 use core::mem::MaybeUninit;
 use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Not};
 use flatty_base::{
@@ -47,6 +47,8 @@ unsafe impl FlatValidate for Bool {
 
 unsafe impl Flat for Bool {}
 
+unsafe impl AsBytes for Bool {}
+unsafe impl Unaligned for Bool {}
 unsafe impl Portable for Bool {}
 
 impl Not for Bool {

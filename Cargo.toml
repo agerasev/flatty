@@ -12,7 +12,7 @@ readme = "README.md"
 [workspace.dependencies]
 flatty-macros = { path = "macros", version = "0.1.0-rc.7" }
 flatty-base = { path = "base", version = "0.1.0-rc.7", default-features = false }
-flatty-portable = { path = "portable", version = "0.1.0-rc.7", default-features = false }
+flatty-wire = { path = "wire", version = "0.1.0-rc.7", default-features = false }
 flatty-containers = { path = "containers", version = "0.1.0-rc.7", default-features = false }
 flatty = { path = ".", version = "0.1.0-rc.7", default-features = false }
 
@@ -34,13 +34,13 @@ documentation = "https://docs.rs/flatty"
 default = ["std"]
 std = ["alloc", "flatty-containers/std"]
 alloc = ["flatty-containers/alloc"]
-serde = ["flatty-portable/serde"]
-ufmt = ["flatty-portable/ufmt"]
+serde = ["flatty-wire/serde"]
+ufmt = ["flatty-wire/ufmt"]
 
 [dependencies]
 flatty-macros = { workspace = true }
 flatty-base = { workspace = true }
-flatty-portable = { workspace = true }
+flatty-wire = { workspace = true }
 flatty-containers = { workspace = true }
 
 [workspace]

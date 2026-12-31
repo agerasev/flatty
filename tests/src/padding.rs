@@ -1,5 +1,5 @@
 use core::mem::{align_of, size_of, MaybeUninit};
-use flatty::{error::ErrorKind, flat, portable::Bool, prelude::*, AlignedBytes, FlatString, FlatVec, FlatWrap};
+use flatty::{error::ErrorKind, flat, prelude::*, wire::Bool, AlignedBytes, FlatString, FlatVec, FlatWrap};
 
 #[flat]
 #[derive(Debug)]

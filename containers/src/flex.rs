@@ -8,12 +8,14 @@ use core::{
 use flatty_base::{
     emplacer::Emplacer,
     error::{Error, ErrorKind},
-    traits::{Flat, FlatBase, FlatDefault, FlatSized, FlatUnsized, FlatValidate, Portable},
+    traits::{AsBytes, Flat, FlatBase, FlatDefault, FlatSized, FlatUnsized, FlatValidate, Portable, Unaligned},
     utils::{ceil_mul, floor_mul, max, mem::slice_ptr_len},
 };
 
 /// Growable flat vector of possibly **unsized** items.
 ///
+/// If both `T` and `L` implement [`AsBytes`], all backing bytes must be
+/// initialized, including gaps between items and unused capacity.
 ///
 /// # Internal representation
 ///
@@ -319,14 +321,11 @@ where
 {
 }
 
-// The whole backing slice starts initialized. Portable offsets and items preserve this
-// invariant even in spare capacity and in unused space between consecutive items.
-unsafe impl<T, L> Portable for FlexVec<T, L>
-where
-    T: Portable + ?Sized,
-    L: Portable + Length,
-{
-}
+// Empty initializes the whole slice. Writes to AsBytes offsets and payloads
+// preserve initialization even on failure, and alignment gaps stay untouched.
+unsafe impl<T: AsBytes + ?Sized, L: AsBytes + Length> AsBytes for FlexVec<T, L> {}
+unsafe impl<T: Unaligned + ?Sized, L: Unaligned + Length> Unaligned for FlexVec<T, L> {}
+unsafe impl<T: Portable + ?Sized, L: Portable + Length> Portable for FlexVec<T, L> {}
 
 impl<T, L> FlexVec<T, L>
 where
@@ -428,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn portable_spare_capacity() {
+    fn initialized_spare_capacity() {
         type Items = FlexVec<u8, u8>;
         let mut bytes = [MaybeUninit::uninit(); 8];
         let items = Items::default_in_place(&mut bytes).unwrap();
@@ -443,6 +442,22 @@ mod tests {
         items.pop().unwrap();
         assert!(items.is_empty());
         assert!(items.as_bytes().iter().all(|&b| b <= 2));
+    }
+
+    #[test]
+    fn aligned_nested_items() {
+        type Items = FlexVec<FlatVec<u8, u8>, u32>;
+        let mut bytes = AlignedBytes::new(20, 4);
+        let items = Items::default_in_place(&mut bytes).unwrap();
+        items.push(crate::flat_vec![3]).unwrap();
+        items.push(crate::flat_vec![4]).unwrap();
+        let entry = 4 + ceil_mul(2, Items::ALIGN);
+        assert_eq!(items.size(), 2 * entry);
+        assert_eq!(&items.as_bytes()[4..6], &[1, 3]);
+        assert!(items.as_bytes()[6..entry].iter().all(|&b| b == 0));
+        assert_eq!(&items.as_bytes()[entry + 4..entry + 6], &[1, 4]);
+        assert!(items.as_bytes()[entry + 6..].iter().all(|&b| b == 0));
+        Items::validate(items.as_bytes()).unwrap();
     }
 
     #[test]

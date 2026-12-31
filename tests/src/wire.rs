@@ -4,46 +4,46 @@ use flatty::{
     emplacer::from_fn,
     error::ErrorKind,
     flat,
-    portable::{le, Bool},
+    wire::{le, Bool},
     Emplacer, FlatVec,
 };
 
-#[flat(portable = true, default = true)]
-struct PortableStruct {
+#[flat(wire = true, default = true)]
+struct WireStruct {
     a: u8,
     b: le::U16,
     c: le::U32,
     d: [le::U64; 4],
 }
 
-#[flat(portable = true)]
-enum PortableEnum {
-    B(le::F32, PortableStruct),
-    C(PortableStruct, le::F32),
+#[flat(wire = true)]
+enum WireEnum {
+    B(le::F32, WireStruct),
+    C(WireStruct, le::F32),
 }
 
-#[flat(sized = false, portable = true, default = true)]
-struct PortableUnsizedStruct {
+#[flat(sized = false, wire = true, default = true)]
+struct WireUnsizedStruct {
     a: le::U16,
     b: FlatVec<le::U32, le::U16>,
 }
 
-#[flat(sized = false, portable = true, default = true)]
-enum PortableUnsizedEnum {
+#[flat(sized = false, wire = true, default = true)]
+enum WireUnsizedEnum {
     #[default]
     A,
-    B(le::F32, PortableStruct),
-    C(PortableUnsizedStruct),
+    B(le::F32, WireStruct),
+    C(WireUnsizedStruct),
 }
 
 #[test]
 fn sized_variants_fill_their_representation() {
     use flatty::prelude::*;
 
-    let value = PortableEnum::B(le::F32::from(1.0), PortableStruct::default());
+    let value = WireEnum::B(le::F32::from(1.0), WireStruct::default());
     let mut bytes = value.as_bytes().to_vec();
     assert_eq!(bytes[0], 0);
-    *PortableEnum::from_mut_bytes(&mut bytes).unwrap() = PortableEnum::C(PortableStruct::default(), le::F32::from(0.0));
+    *WireEnum::from_mut_bytes(&mut bytes).unwrap() = WireEnum::C(WireStruct::default(), le::F32::from(0.0));
     assert_eq!(bytes[0], 1);
     assert!(bytes[1..].iter().all(|&b| b == 0));
 }
@@ -54,17 +54,14 @@ fn unsized_variant_initializes_unused_storage() {
     use flatty::prelude::*;
 
     let mut bytes = [MaybeUninit::uninit(); 64];
-    let msg = PortableUnsizedEnum::default_in_place(&mut bytes).unwrap();
+    let msg = WireUnsizedEnum::default_in_place(&mut bytes).unwrap();
     assert_eq!(msg.size(), 1);
     assert_eq!(msg.as_bytes(), &[0; 64]);
-    let msg = PortableUnsizedEnum::new_in_place(
-        &mut bytes,
-        PortableUnsizedEnumInitB(le::F32::from(0.0), PortableStruct::default()),
-    )
-    .unwrap();
+    let msg =
+        WireUnsizedEnum::new_in_place(&mut bytes, WireUnsizedEnumInitB(le::F32::from(0.0), WireStruct::default())).unwrap();
     assert_eq!(msg.as_bytes()[0], 1);
     assert!(msg.as_bytes()[1..].iter().all(|&b| b == 0));
-    PortableUnsizedEnum::validate(msg.as_bytes()).unwrap();
+    WireUnsizedEnum::validate(msg.as_bytes()).unwrap();
 }
 
 #[test]
@@ -74,15 +71,15 @@ fn emplace_into_initialized_bytes() {
     vec.push(30).unwrap();
     assert_eq!(bytes, [3, 10, 20, 30]);
 
-    let msg = PortableUnsizedEnumInitA.emplace_bytes(&mut bytes).unwrap();
-    assert!(matches!(msg.as_ref(), PortableUnsizedEnumRef::A));
+    let msg = WireUnsizedEnumInitA.emplace_bytes(&mut bytes).unwrap();
+    assert!(matches!(msg.as_ref(), WireUnsizedEnumRef::A));
     assert_eq!(bytes, [0; 4]);
 }
 
 #[test]
 fn safe_writer_initializes_and_validates_unsized_storage() {
     use core::mem::MaybeUninit;
-    use flatty::Portable;
+    use flatty::AsBytes;
 
     let mut storage = [MaybeUninit::uninit(); 5];
     let init = from_fn::<FlatVec<Bool, u8>>(|bytes| {

@@ -1,7 +1,7 @@
 use super::common::*;
 use crate::{AsyncReceiver, AsyncSender, RecvError};
 use async_ringbuf::{traits::*, AsyncHeapRb};
-use flatty::{portable::le::I32, vec::FromIterator};
+use flatty::{vec::FromIterator, wire::le::I32};
 use futures::{executor::block_on, join};
 
 #[test]

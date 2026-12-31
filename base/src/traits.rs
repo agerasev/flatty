@@ -177,15 +177,18 @@ pub unsafe trait FlatValidate: FlatUnsized {
 /// any drop obligations. All supertrait contracts must hold. Prefer `#[flat]`.
 pub unsafe trait Flat: FlatBase + FlatUnsized + FlatValidate {}
 
-/// A byte-aligned flat type with a platform-independent representation.
+/// A flat value whose entire representation can be read as bytes.
+///
+/// Native numbers such as `u32` implement this trait. Their byte order and
+/// alignment still depend on the target. See [`Wire`] for message formats.
 ///
 /// # Safety
 ///
 /// Every byte in the backing range returned by [`FlatUnsized::as_uninit_bytes`]
 /// must be initialized, including spare capacity. All valid values, moves and
 /// safe mutations must preserve this property. Sized values must have no
-/// implicit padding or inactive variant bytes. The alignment must be one.
-pub unsafe trait Portable: Flat {
+/// implicit padding or inactive variant bytes.
+pub unsafe trait AsBytes: Flat {
     /// The entire initialized representation, including any spare capacity.
     fn as_bytes(&self) -> &[u8] {
         unsafe { &*Self::ptr_to_bytes(self as *const _ as *mut _) }
@@ -200,7 +203,8 @@ pub unsafe trait Portable: Flat {
 
     /// # Safety
     ///
-    /// The slice must contain a valid representation of `Self`.
+    /// The slice must be correctly aligned and contain a complete, valid
+    /// representation of `Self`.
     unsafe fn from_mut_bytes_unchecked(bytes: &mut [u8]) -> &mut Self {
         unsafe { &mut *Self::ptr_from_bytes(bytes) }
     }
@@ -211,11 +215,34 @@ pub unsafe trait Portable: Flat {
         Ok(unsafe { Self::from_mut_bytes_unchecked(bytes) })
     }
 
-    /// Initialize a portable value in already initialized storage.
+    /// Initialize a value in already initialized storage.
     fn new_in_place_bytes<I: Emplacer<Self>>(bytes: &mut [u8], emplacer: I) -> Result<&mut Self, Error> {
         emplacer.emplace_bytes(bytes)
     }
 }
+
+/// A flat type that can be placed at any byte address.
+///
+/// # Safety
+///
+/// [`Self::ALIGN`](FlatBase::ALIGN) must be one on every target.
+pub unsafe trait Unaligned: Flat {}
+
+/// A flat type with platform-independent layout and interpretation.
+///
+/// # Safety
+///
+/// Size, alignment, field offsets, discriminants and the meaning of the
+/// stored bytes must agree across targets, including different byte orders
+/// and pointer widths. Padding and unused storage may be uninitialized.
+pub unsafe trait Portable: Flat {}
+
+/// A fully initialized, byte-aligned, platform-independent message.
+///
+/// Implemented automatically for every type with all three guarantees.
+pub trait Wire: AsBytes + Unaligned + Portable {}
+
+impl<T: AsBytes + Unaligned + Portable + ?Sized> Wire for T {}
 
 /// Statically-sized flat type.
 ///
@@ -259,10 +286,10 @@ pub trait FlatDefault: Flat {
         Self::new_in_place(bytes, Self::default_emplacer())
     }
 
-    /// Initialize a portable default value in already initialized storage.
+    /// Initialize a default value in already initialized storage.
     fn default_in_place_bytes(bytes: &mut [u8]) -> Result<&mut Self, Error>
     where
-        Self: Portable,
+        Self: AsBytes,
     {
         Self::new_in_place_bytes(bytes, Self::default_emplacer())
     }

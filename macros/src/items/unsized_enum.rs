@@ -157,13 +157,14 @@ fn gen_ref_impl(
     ref_method_name: TokenStream,
     iter_data_type: TokenStream,
 ) -> TokenStream {
+    let self_ident = &input.ident;
+    let storage = format_ident!("__flatty_storage_{}", self_ident);
     let mut_ = if mutable { Some(quote! { mut }) } else { None };
     let payload = if mutable {
-        quote! { self.storage.data_mut() }
+        quote! { #storage::Storage::data_mut(&mut self.storage) }
     } else {
-        quote! { self.storage.data() }
+        quote! { #storage::Storage::data(&self.storage) }
     };
-    let self_ident = &input.ident;
     let tag_type = ctx.idents.tag.as_ref().unwrap();
 
     let generic_params = generic::without_defaults(&input.generics).params;

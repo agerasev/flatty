@@ -3,20 +3,29 @@
 //! # Main traits
 //!
 //! [`Flat`] values occupy contiguous memory and may have uninitialized padding.
-//! [`Portable`] values also have a fully initialized, byte-aligned representation
-//! that is independent of the platform.
+//! Three independent traits describe additional guarantees.
+//!
+//! * [`AsBytes`] means every byte is initialized, including spare capacity.
+//! * [`Unaligned`] means the type can be placed at any byte address.
+//! * [`Portable`] means the layout and interpretation agree across platforms.
+//!
+//! Any type with all three automatically implements [`Wire`]. Use
+//! `#[flat(wire = true)]` to request all three, or set `as_bytes`,
+//! `unaligned` and `portable` individually.
 //!
 //! # Validation and byte views
 //!
 //! [`validate`](traits::FlatValidate::validate) and [`from_bytes`](traits::FlatValidate::from_bytes)
 //! accept initialized input for any flat type. A shared reference cannot overwrite
 //! the padding. Mutable access to that input and exporting a `&[u8]` require
-//! [`Portable`], since assigning a padded value can deinitialize its padding.
+//! [`AsBytes`], since assigning a padded value can deinitialize its padding.
+//! Native integers implement [`AsBytes`]. Use fixed-endian types from [`wire`]
+//! when the same representation must work on every platform.
 //!
 //! ```
-//! use flatty::{flat, portable::le, prelude::*};
+//! use flatty::{flat, prelude::*, wire::le};
 //!
-//! #[flat(portable = true)]
+//! #[flat(wire = true)]
 //! struct Header { kind: u8, len: le::U16 }
 //!
 //! let mut buf = [1, 7, 0];
@@ -79,7 +88,7 @@
 //! Header { kind: 1, len: 7 }.emplace_bytes(&mut [0u8; 4]).unwrap();
 //! ```
 //!
-//! Even a portable type cannot safely validate unknown initialization.
+//! Even a [`Wire`] type cannot safely validate unknown initialization.
 //!
 //! ```compile_fail,E0133
 //! use core::mem::MaybeUninit;
@@ -87,12 +96,43 @@
 //! u8::validate_uninit(&[MaybeUninit::uninit()]).unwrap();
 //! ```
 //!
-//! A sized portable enum must use every payload byte in every variant.
-//! A dynamically sized enum can instead initialize its unused storage.
+//! The macro rejects `AsBytes` for layouts with padding.
+//!
+//! ```compile_fail
+//! #[flatty::flat(as_bytes = true)]
+//! struct Padded { kind: u8, len: u32 }
+//! ```
+//!
+//! A portable, byte-aligned enum can still have unused bytes. A shared
+//! validation succeeds for an empty variant, but exporting its bytes is unsafe.
+//!
+//! ```compile_fail
+//! use flatty::prelude::*;
+//! #[flatty::flat(portable = true, unaligned = true)]
+//! enum Message { Empty, Value(u8) }
+//! let _ = Message::Empty.as_bytes();
+//! ```
+//!
+//! For a sized [`Wire`] enum every variant must fill the representation.
+//! A dynamically sized enum can initialize unused storage in place.
+//!
+//! ```compile_fail
+//! #[flatty::flat(wire = true)]
+//! enum Message { Empty, Value(u8) }
+//! ```
+//!
+//! A native multi-byte number has a target-dependent byte order.
 //!
 //! ```compile_fail
 //! #[flatty::flat(portable = true)]
-//! enum Message { Empty, Value(u8) }
+//! struct Native(u32);
+//! ```
+//!
+//! It can also require alignment greater than one.
+//!
+//! ```compile_fail
+//! #[flatty::flat(unaligned = true)]
+//! struct Native(u32);
 //! ```
 //!
 //! # Basic types
@@ -171,7 +211,7 @@
 pub use flatty_base::{
     emplacer::{self, Emplacer},
     error::{self, Error},
-    traits::{Flat, FlatDefault, FlatSized},
+    traits::{AsBytes, Flat, FlatDefault, FlatSized, Portable, Unaligned, Wire},
     utils,
 };
 #[cfg(feature = "alloc")]
@@ -183,9 +223,7 @@ pub use flatty_containers::{
     wrap::{FlatWrap, TrustedRef},
 };
 pub use flatty_macros::flat;
-pub use flatty_portable as portable;
-
-pub use portable::Portable;
+pub use flatty_wire as wire;
 
 /// All traits.
 pub mod traits {

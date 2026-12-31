@@ -1,4 +1,4 @@
-use crate::{impl_traits_for_native, Portable};
+use crate::{impl_traits_for_native, AsBytes, Portable, Unaligned};
 use core::mem::MaybeUninit;
 use core::{
     cmp::{Ord, Ordering, PartialOrd},
@@ -176,6 +176,8 @@ unsafe impl<const BE: bool, const N: usize, const S: bool> FlatValidate for Int<
 
 unsafe impl<const BE: bool, const N: usize, const S: bool> Flat for Int<BE, N, S> {}
 
+unsafe impl<const BE: bool, const N: usize, const S: bool> AsBytes for Int<BE, N, S> {}
+unsafe impl<const BE: bool, const N: usize, const S: bool> Unaligned for Int<BE, N, S> {}
 unsafe impl<const BE: bool, const N: usize, const S: bool> Portable for Int<BE, N, S> {}
 
 macro_rules! derive_int {

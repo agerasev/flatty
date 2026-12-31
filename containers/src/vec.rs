@@ -6,13 +6,15 @@ use core::{
 use flatty_base::{
     emplacer::Emplacer,
     error::{Error, ErrorKind},
-    traits::{Flat, FlatBase, FlatDefault, FlatSized, FlatUnsized, FlatValidate, Portable},
+    traits::{AsBytes, Flat, FlatBase, FlatDefault, FlatSized, FlatUnsized, FlatValidate, Portable, Unaligned},
     utils::{ceil_mul, floor_mul, max, mem::slice_ptr_len},
 };
 use stavec::GenericVec;
 
 pub use stavec::traits::{Length, Slot};
 
+/// A spare slot may have an invalid bit pattern for `T`. When `T: AsBytes`,
+/// all its bytes must still be initialized.
 #[repr(transparent)]
 pub struct MaybeInvalid<T: FlatSized>(MaybeUninit<T>);
 unsafe impl<T: FlatSized> Slot for MaybeInvalid<T> {
@@ -33,9 +35,11 @@ unsafe impl<T: FlatSized> Slot for MaybeInvalid<T> {
 ///
 /// It doesn't allocate memory on the heap but instead stores its contents in the same memory behind itself.
 ///
-/// If `T` is portable, all slots (including unused capacity) must have
+/// If `T: AsBytes`, all slots (including unused capacity) must have
 /// initialized bytes regardless of `L`. Mutable access to spare slots permits
 /// swapping them between vectors with different length types.
+/// If both `L` and `T` implement [`AsBytes`], any alignment gaps before
+/// or after the slots must also be initialized.
 #[repr(transparent)]
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct FlatVec<T, L = usize>(GenericVec<[MaybeInvalid<T>], L>)
@@ -132,7 +136,7 @@ where
     L: Flat + Length,
 {
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatVec<T, L>, Error> {
-        // Initialize spare storage too. Portable values can expose it as bytes.
+        // Include the gap after the length, all spare slots and any tail padding.
         bytes[L::SIZE..].fill(MaybeUninit::new(0));
         unsafe { (bytes.as_mut_ptr() as *mut L).write(L::zero()) };
         // Now it's safe to assume that `Self` is initialized, because vector data is `[MaybeInvalid<T>]`.
@@ -221,6 +225,10 @@ where
 {
 }
 
+// The vector is unsized and cannot be moved by value. Typed writes replace
+// only the length or slots, preserving the initialized gaps between them.
+unsafe impl<T: AsBytes, L: AsBytes + Length> AsBytes for FlatVec<T, L> {}
+unsafe impl<T: Unaligned, L: Unaligned + Length> Unaligned for FlatVec<T, L> {}
 unsafe impl<T: Portable, L: Portable + Length> Portable for FlatVec<T, L> {}
 
 /// Creates [`FlatVec`] emplacer from given array.
@@ -242,7 +250,33 @@ pub use flat_vec;
 mod tests {
     use super::*;
     use crate::bytes::AlignedBytes;
-    use std::mem::{align_of_val, size_of_val};
+    use std::mem::{align_of_val, size_of_val, swap};
+
+    #[test]
+    fn initialized_gaps_and_transferable_slots() {
+        const OFFSET: usize = FlatVec::<u32, u8>::DATA_OFFSET;
+        let mut a = AlignedBytes::new(12, 4);
+        let mut b = AlignedBytes::new(8, 4);
+        let a = FlatVec::<u32, u8>::default_in_place(&mut a).unwrap();
+        let b = FlatVec::<u32, u16>::default_in_place(&mut b).unwrap();
+        a.push(1).unwrap();
+        swap(&mut a.free_space_as_mut_slice()[0], &mut b.free_space_as_mut_slice()[0]);
+        assert_eq!(a.as_bytes()[0], 1);
+        assert_eq!(&a.as_bytes()[1..OFFSET], &[0; OFFSET - 1]);
+        assert_eq!(&a.as_bytes()[OFFSET + 4..], &[0; 4]);
+        assert!(b.as_bytes().iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn initialized_tail_padding() {
+        let mut bytes = AlignedBytes::new(8, 4);
+        let vec = FlatVec::<[u8; 3], u32>::new_in_place(&mut bytes, flat_vec![[1, 2, 3]]).unwrap();
+        vec[0] = [4, 5, 6];
+        assert_eq!(vec.as_bytes().len(), size_of_val(vec));
+        assert_eq!(&vec.as_bytes()[4..7], &[4, 5, 6]);
+        assert!(vec.as_bytes()[7..].iter().all(|&b| b == 0));
+        assert_eq!(FlatVec::<[u8; 3], u32>::from_bytes(vec.as_bytes()).unwrap().len(), 1);
+    }
 
     #[test]
     fn data_offset() {

@@ -4,12 +4,13 @@ mod c_like_enum;
 mod generics;
 mod not_default;
 mod padding;
-mod portable;
+mod properties;
 mod sized_enum;
 mod sized_struct;
 mod unsized_enum;
 mod unsized_sized_enum;
 mod unsized_struct;
+mod wire;
 
 // Only for checking the exact byte ranges occupied by initialized fields in
 // the layout tests. Never call this on an entire padded value.

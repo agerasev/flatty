@@ -1,6 +1,6 @@
 use super::common::*;
 use crate::{Receiver, RecvError, Sender};
-use flatty::{portable::le::I32, vec::FromIterator};
+use flatty::{vec::FromIterator, wire::le::I32};
 use ringbuf_blocking::{traits::*, BlockingHeapRb};
 use std::thread::spawn;
 

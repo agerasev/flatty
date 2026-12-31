@@ -1,4 +1,4 @@
-use crate::{impl_traits_for_native, Portable};
+use crate::{impl_traits_for_native, AsBytes, Portable, Unaligned};
 use core::mem::MaybeUninit;
 use core::{
     cmp::{Ordering, PartialOrd},
@@ -44,6 +44,8 @@ unsafe impl<const BE: bool, const N: usize> FlatValidate for Float<BE, N> {
 
 unsafe impl<const BE: bool, const N: usize> Flat for Float<BE, N> {}
 
+unsafe impl<const BE: bool, const N: usize> AsBytes for Float<BE, N> {}
+unsafe impl<const BE: bool, const N: usize> Unaligned for Float<BE, N> {}
 unsafe impl<const BE: bool, const N: usize> Portable for Float<BE, N> {}
 
 macro_rules! derive_float {

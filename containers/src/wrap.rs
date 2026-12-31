@@ -12,7 +12,7 @@ use core::{
 use flatty_base::{
     emplacer::Emplacer,
     error::Error,
-    traits::{Flat, FlatDefault, Portable},
+    traits::{AsBytes, Flat, FlatDefault},
 };
 
 /// A pointer with stable access to its target.
@@ -53,8 +53,8 @@ impl<F: Flat + ?Sized, P: TrustedRef<Target = [u8]>> FlatWrap<F, P> {
     }
 }
 
-impl<F: Portable + ?Sized, P: TrustedRef<Target = [u8]> + DerefMut> FlatWrap<F, P> {
-    /// Initialize a portable value in a buffer of initialized bytes.
+impl<F: AsBytes + ?Sized, P: TrustedRef<Target = [u8]> + DerefMut> FlatWrap<F, P> {
+    /// Initialize a value in a buffer of initialized bytes.
     pub fn new_in_place_bytes(mut pointer: P, emplacer: impl Emplacer<F>) -> Result<Self, Error> {
         F::new_in_place_bytes(&mut pointer, emplacer)?;
         Ok(unsafe { Self::from_wrapped_bytes_unchecked(pointer) })
@@ -76,7 +76,7 @@ impl<F: Flat + ?Sized, P: TrustedRef<Target = [MaybeUninit<u8>]> + DerefMut> Fla
 }
 
 // Separate implementations keep the initialized buffer's invariant intact:
-// only Portable values can be mutated through it.
+// only AsBytes values can be mutated through it.
 trait Storage<F: Flat + ?Sized> {
     unsafe fn get_flat(&self) -> &F;
 }
@@ -99,7 +99,7 @@ impl<F: Flat + ?Sized> Storage<F> for [u8] {
         unsafe { F::from_bytes_unchecked(self) }
     }
 }
-impl<F: Portable + ?Sized> StorageMut<F> for [u8] {
+impl<F: AsBytes + ?Sized> StorageMut<F> for [u8] {
     unsafe fn get_flat_mut(&mut self) -> &mut F {
         unsafe { F::from_mut_bytes_unchecked(self) }
     }
@@ -146,6 +146,16 @@ mod tests {
     use super::*;
     use crate::{bytes::AlignedBytes, vec::FlatVec};
     use flatty_base::traits::FlatValidate;
+
+    #[test]
+    fn initialized_native_storage() {
+        let bytes = AlignedBytes::zeroed(4, 4);
+        let mut wrap = FlatWrap::<u32, _>::new_in_place_bytes(bytes, 11u32).unwrap();
+        *wrap += 1;
+        let mut wrap = FlatWrap::<u32, _>::from_wrapped_bytes(wrap.into_inner()).unwrap();
+        *wrap += 1;
+        assert_eq!(&*wrap.into_inner(), &13u32.to_ne_bytes());
+    }
 
     #[test]
     fn wrapped_vec() {

@@ -1,3 +1,7 @@
+//! Byte-aligned primitives for [`Wire`] messages.
+//!
+//! Use [`Bool`] for booleans and choose [`le`] or [`be`] for numbers with
+//! an explicit byte order. The traits are re-exported from `flatty-base`.
 #![no_std]
 
 mod bool_;
@@ -6,7 +10,7 @@ mod int;
 #[cfg(test)]
 mod tests;
 
-pub use flatty_base::traits::Portable;
+pub use flatty_base::traits::{AsBytes, Portable, Unaligned, Wire};
 
 pub use bool_::Bool;
 pub use float::Float;
@@ -25,7 +29,7 @@ pub mod be {
 }
 
 pub mod traits {
-    pub use super::Portable;
+    pub use super::{AsBytes, Portable, Unaligned, Wire};
 }
 
 macro_rules! impl_traits_for_native {

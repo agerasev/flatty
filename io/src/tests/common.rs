@@ -1,10 +1,10 @@
 use flatty::{
     flat,
-    portable::le::{I32, U16},
+    wire::le::{I32, U16},
     FlatVec,
 };
 
-#[flat(sized = false, default = true, portable = true)]
+#[flat(sized = false, default = true, wire = true)]
 pub enum TestMsg {
     #[default]
     A,

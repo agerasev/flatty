@@ -10,6 +10,8 @@ use syn::{
 pub struct Info {
     pub sized: bool,
     pub tag_type: Option<Ident>,
+    pub as_bytes: bool,
+    pub unaligned: bool,
     pub portable: bool,
     pub default: bool,
 }
@@ -24,7 +26,7 @@ fn parse_lit_bool(lit: &Lit) -> Result<bool, ParseError> {
 
 fn parse_lit_ident(lit: &Lit) -> Result<Ident, ParseError> {
     if let Lit::Str(lit_str) = lit {
-        Ok(Ident::new(&lit_str.value(), lit_str.span()))
+        lit_str.parse()
     } else {
         Err(ParseError::new(lit.span(), "str value required"))
     }
@@ -34,38 +36,41 @@ impl Parse for Info {
     fn parse(input: ParseStream) -> Result<Self, ParseError> {
         let items = Punctuated::<Meta, Token![,]>::parse_terminated(input)?;
 
-        let mut params = items
-            .iter()
-            .map(|meta| {
-                if let Meta::NameValue(nv) = meta {
-                    Ok((format!("{}", nv.path.get_ident().unwrap()), &nv.lit))
-                } else {
-                    Err(ParseError::new(meta.span(), "`name = value` format required"))
-                }
-            })
-            .collect::<Result<HashMap<_, _>, ParseError>>()?;
+        let mut params = HashMap::new();
+        for meta in &items {
+            let Meta::NameValue(nv) = meta else {
+                return Err(ParseError::new(meta.span(), "`name = value` format required"));
+            };
+            let name = nv
+                .path
+                .get_ident()
+                .ok_or_else(|| ParseError::new(nv.path.span(), "expected an argument name"))?
+                .to_string();
+            if params.insert(name, &nv.lit).is_some() {
+                return Err(ParseError::new(meta.span(), "duplicate #[flat] argument"));
+            }
+        }
+
+        let tag_type = params.remove("tag_type").map(parse_lit_ident).transpose()?;
+        let wire = params.remove("wire").map(parse_lit_bool).transpose()?.unwrap_or(false);
+        let mut flag = |name: &str, default: bool| -> Result<bool, ParseError> {
+            let Some(lit) = params.remove(name) else {
+                return Ok(default);
+            };
+            let value = parse_lit_bool(lit)?;
+            if wire && !value && matches!(name, "as_bytes" | "unaligned" | "portable") {
+                return Err(ParseError::new(lit.span(), format!("wire = true requires {name} = true")));
+            }
+            Ok(value)
+        };
 
         let info = Info {
-            sized: if let Some(lit) = params.remove("sized") {
-                parse_lit_bool(lit)?
-            } else {
-                true
-            },
-            tag_type: if let Some(lit) = params.remove("tag_type") {
-                Some(parse_lit_ident(lit)?)
-            } else {
-                None
-            },
-            portable: if let Some(lit) = params.remove("portable") {
-                parse_lit_bool(lit)?
-            } else {
-                false
-            },
-            default: if let Some(lit) = params.remove("default") {
-                parse_lit_bool(lit)?
-            } else {
-                false
-            },
+            sized: flag("sized", true)?,
+            tag_type,
+            as_bytes: flag("as_bytes", wire)?,
+            unaligned: flag("unaligned", wire)?,
+            portable: flag("portable", wire)?,
+            default: flag("default", false)?,
         };
 
         if !params.is_empty() {

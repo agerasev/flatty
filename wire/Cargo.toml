@@ -1,9 +1,9 @@
 [package]
-name = "flatty-portable"
+name = "flatty-wire"
 version.workspace = true
 edition.workspace = true
 
-description = "Flatty portable trait and primitives"
+description = "Fixed-endian numbers and boolean types for Flatty wire formats"
 authors.workspace = true
 repository.workspace = true
 license.workspace = true

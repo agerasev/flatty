@@ -8,7 +8,7 @@ use core::{
 use flatty_base::{
     emplacer::Emplacer,
     error::{Error, ErrorKind},
-    traits::{Flat, FlatBase, FlatDefault, FlatSized, FlatUnsized, FlatValidate, Portable},
+    traits::{AsBytes, Flat, FlatBase, FlatDefault, FlatSized, FlatUnsized, FlatValidate, Portable, Unaligned},
     utils::{floor_mul, mem::slice_ptr_len},
 };
 use stavec::GenericString;
@@ -70,7 +70,7 @@ pub struct FromStr<S: AsRef<str>>(pub S);
 
 unsafe impl<L: Flat + Length> Emplacer<FlatString<L>> for Empty {
     unsafe fn emplace_unchecked(self, bytes: &mut [MaybeUninit<u8>]) -> Result<&mut FlatString<L>, Error> {
-        // Initialize spare storage too. Portable values can expose it as bytes.
+        // The entire tail, including spare capacity, is stored as [u8].
         bytes[L::SIZE..].fill(MaybeUninit::new(0));
         unsafe { (bytes.as_mut_ptr() as *mut L).write(L::zero()) };
         Ok(unsafe { FlatString::from_mut_uninit_bytes_unchecked(bytes) })
@@ -120,6 +120,10 @@ unsafe impl<L: Flat + Length> FlatValidate for FlatString<L> {
 }
 
 unsafe impl<L: Flat + Length> Flat for FlatString<L> {}
+// The byte tail begins immediately after L. Its capacity is rounded down to
+// a multiple of L's alignment, so the backing range contains no tail padding.
+unsafe impl<L: AsBytes + Length> AsBytes for FlatString<L> {}
+unsafe impl<L: Unaligned + Length> Unaligned for FlatString<L> {}
 unsafe impl<L: Portable + Length> Portable for FlatString<L> {}
 
 impl<L: Flat + Length> Write for FlatString<L> {
@@ -166,6 +170,8 @@ mod tests {
         assert_eq!(string.len(), 3);
         assert_eq!(string.remaining(), 5);
         assert_eq!(string.as_str(), "abc");
+        assert_eq!(&string.as_bytes()[..4], &3u32.to_ne_bytes());
+        assert_eq!(&string.as_bytes()[4..], b"abc\0\0\0\0\0");
 
         string.push_str("defgh").unwrap();
         assert_eq!(string.len(), 8);
