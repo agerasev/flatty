@@ -55,11 +55,50 @@ impl<F: Flat + ?Sized, P: TrustedRef<Target = [u8]>> FlatWrap<F, P> {
     }
 }
 
+impl<F: Flat + ?Sized, P: TrustedRef<Target = [MaybeUninit<u8>]>> FlatWrap<F, P> {
+    /// Validate and wrap storage that may contain uninitialized padding.
+    /// On failure, return the original pointer so the owner can reclaim it.
+    ///
+    /// # Safety
+    ///
+    /// The initialization requirements of
+    /// [`FlatValidate::validate_uninit`](flatty_base::traits::FlatValidate::validate_uninit)
+    /// must hold, even when validation returns an error.
+    pub unsafe fn try_from_wrapped_uninit_bytes(pointer: P) -> Result<Self, (Error, P)> {
+        if let Err(error) = unsafe { F::validate_uninit(&pointer) } {
+            return Err((error, pointer));
+        }
+        Ok(unsafe { Self::from_wrapped_bytes_unchecked(pointer) })
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<F: Flat + ?Sized> FlatWrap<F, Aligned> {
+    /// Copy the occupied part of a value, including any alignment padding,
+    /// into independent storage. Spare capacity beyond this range is omitted.
+    pub fn copy_from(value: &F) -> Self {
+        let len = value.size().next_multiple_of(F::ALIGN);
+        let mut storage = Aligned::new(len, F::ALIGN);
+        storage.copy_from_slice(&value.as_uninit_bytes()[..len]);
+        // SAFETY: Flat permits bytewise copying. FlatLayout guarantees that
+        // this aligned prefix still represents the value, including DST tails.
+        unsafe { Self::from_wrapped_bytes_unchecked(storage) }
+    }
+}
+
 impl<F: AsBytes + ?Sized, P: TrustedRef<Target = [u8]> + DerefMut> FlatWrap<F, P> {
     /// Initialize a value in a buffer of initialized bytes.
     pub fn new_in_place_bytes(mut pointer: P, emplacer: impl Emplacer<F>) -> Result<Self, Error> {
         F::new_in_place_bytes(&mut pointer, emplacer)?;
         Ok(unsafe { Self::from_wrapped_bytes_unchecked(pointer) })
+    }
+
+    /// Initialize a default value in already initialized storage.
+    pub fn default_in_place_bytes(pointer: P) -> Result<Self, Error>
+    where
+        F: FlatDefault,
+    {
+        Self::new_in_place_bytes(pointer, F::default_emplacer())
     }
 }
 
@@ -157,6 +196,33 @@ mod tests {
         let mut wrap = FlatWrap::<u32, _>::from_wrapped_bytes(wrap.into_inner()).unwrap();
         *wrap += 1;
         assert_eq!(&*wrap.into_inner(), &13u32.to_ne_bytes());
+    }
+
+    #[test]
+    fn copy_occupied_storage() {
+        type Values = FlatVec<u8, u32>;
+        let mut original = FlatWrap::<Values, _>::default_in_place_bytes(Aligned::zeroed(64, 4)).unwrap();
+        original.push(7).unwrap();
+        let saved = FlatWrap::copy_from(&*original);
+        original[0] = 9;
+        let storage = saved.into_inner();
+        assert_eq!(storage.len(), 8);
+        // SAFETY: This is an unchanged copy of a valid vector.
+        let saved = unsafe { FlatWrap::<Values, _>::try_from_wrapped_uninit_bytes(storage) }
+            .map_err(|(err, _)| err)
+            .unwrap();
+        assert_eq!(saved.as_slice(), [7]);
+    }
+
+    #[test]
+    fn invalid_length_returns_storage() {
+        let mut bytes = [MaybeUninit::new(0xff); 3];
+        let address = bytes.as_ptr();
+        // SAFETY: All bytes are initialized, including the invalid length.
+        let result = unsafe { FlatWrap::<FlatVec<u8, u8>, _>::try_from_wrapped_uninit_bytes(&mut bytes[..]) };
+        let (_, storage) = result.err().unwrap();
+        assert_eq!(storage.as_ptr(), address);
+        assert_eq!(storage.len(), 3);
     }
 
     #[test]
