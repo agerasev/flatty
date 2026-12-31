@@ -1,4 +1,4 @@
-use crate::{items::base, Context};
+use crate::{items::base, utils::generic, Context};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{parse_quote, punctuated::Punctuated, Data, DeriveInput, Path, Token};
@@ -18,13 +18,15 @@ impl Derives {
 
 pub fn prepare(ctx: &mut Context, input: &mut DeriveInput) -> syn::Result<Derives> {
     let Data::Enum(data) = &input.data else { unreachable!() };
-    // These are layout requirements on the type itself, including its
-    // constructors and field views, even in a generic instantiation.
-    for field in data.variants.iter().flat_map(|v| &v.fields) {
-        let ty = &field.ty;
-        input.generics.make_where_clause().predicates.push(parse_quote! {
-            #ty: ::flatty::Wire + ::core::marker::Sized
-        });
+    let sized_wire = ctx.info.sized && ctx.info.wire;
+    if sized_wire {
+        // The entire fixed-width payload must be safe to expose as bytes.
+        for field in data.variants.iter().flat_map(|v| &v.fields) {
+            let ty = &field.ty;
+            input.generics.make_where_clause().predicates.push(parse_quote! {
+                #ty: ::flatty::Wire + ::core::marker::Sized
+            });
+        }
     }
 
     // Equality, hashing and formatting describe the active fields. Reserved
@@ -38,9 +40,18 @@ pub fn prepare(ctx: &mut Context, input: &mut DeriveInput) -> syn::Result<Derive
         let mut storage = Vec::new();
         for path in attr.parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated)? {
             match path.segments.last().unwrap().ident.to_string().as_str() {
-                "Default" => ctx.info.default = true,
-                "Debug" | "PartialEq" | "Eq" | "Hash" | "PartialOrd" | "Ord" => views.push(path),
-                _ => storage.push(path),
+                "Default" if ctx.info.sized => ctx.info.default = true,
+                "Default" => {
+                    return Err(syn::Error::new_spanned(
+                        path,
+                        "Default requires a sized type. Use #[flat(sized = false, default = true)] to generate FlatDefault",
+                    ))
+                }
+                "Debug" | "PartialEq" | "Eq" | "Hash" | "PartialOrd" | "Ord" if !ctx.info.sized || sized_wire => {
+                    views.push(path)
+                }
+                _ if ctx.info.sized => storage.push(path),
+                _ => return Err(syn::Error::new_spanned(path, "unsupported derive on an unsized flat enum")),
             }
         }
         if !storage.is_empty() {
@@ -55,11 +66,10 @@ pub fn impls(ctx: &Context, input: &DeriveInput, derives: &Derives) -> TokenStre
     let Data::Enum(data) = &input.data else { unreachable!() };
     let (_, args, _) = input.generics.split_for_impl();
     let mut result = TokenStream::new();
-    if let Some(index) = ctx.default_variant {
+    if let Some(index) = ctx.default_variant.filter(|_| ctx.info.sized) {
         let variant = &data.variants[index];
         let module = &ctx.module;
         let var = &variant.ident;
-        let init = quote!(#module::init::#var);
         let mut generics = input.generics.clone();
         let fields = variant
             .fields
@@ -75,12 +85,18 @@ pub fn impls(ctx: &Context, input: &DeriveInput, derives: &Derives) -> TokenStre
                 quote! { #member: <#ty as ::core::default::Default>::default() }
             })
             .collect::<Vec<_>>();
+        let value = if ctx.stored() {
+            quote! {
+                <Self as ::flatty::FlatLayout>::from_init(#module::init::#var { #(#fields),* })
+                    .expect("sized fields fit in their variant")
+            }
+        } else {
+            quote! { Self::#var { #(#fields),* } }
+        };
         let (params, _, bounds) = generics.split_for_impl();
         result.extend(quote! {
             impl #params ::core::default::Default for #name #args #bounds {
-                fn default() -> Self {
-                    <Self as ::flatty::FlatLayout>::from_init(#init { #(#fields),* }).expect("sized fields fit in their variant")
-                }
+                fn default() -> Self { #value }
             }
         });
     }
@@ -129,12 +145,12 @@ pub fn impls(ctx: &Context, input: &DeriveInput, derives: &Derives) -> TokenStre
             ),
             _ => unreachable!(),
         };
-        let mut generics = input.generics.clone();
-        for field in data.variants.iter().flat_map(|v| &v.fields) {
-            let ty = &field.ty;
-            generics.make_where_clause().predicates.push(parse_quote! { #ty: #trait_ });
-        }
-        let (params, _, bounds) = generics.split_for_impl();
+        let (params, _, _) = input.generics.split_for_impl();
+        let bounds = generic::where_clause(
+            input,
+            quote!(::flatty::Flat + ::core::marker::Sized + #trait_),
+            (!ctx.info.sized).then(|| quote!(::flatty::Flat + #trait_)),
+        );
         result.extend(quote! {
             impl #params #trait_ for #name #args #bounds { #method }
         });

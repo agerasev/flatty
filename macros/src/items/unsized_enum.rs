@@ -4,6 +4,7 @@ use quote::quote;
 use syn::{DeriveInput, Ident};
 
 pub fn struct_(ctx: &Context, input: &DeriveInput) -> (TokenStream, TokenStream) {
+    let attrs = &input.attrs;
     let vis = &input.vis;
     let self_ident = &input.ident;
 
@@ -46,6 +47,7 @@ pub fn struct_(ctx: &Context, input: &DeriveInput) -> (TokenStream, TokenStream)
         }
     };
     let definition = quote! {
+        #(#attrs)*
         #[repr(transparent)]
         #vis struct #self_ident<#generic_params>
         #where_clause

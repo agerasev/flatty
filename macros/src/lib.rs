@@ -53,7 +53,7 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
         }
         Data::Enum(data) => {
             let fieldless = items::enum_::is_c_like(input);
-            let needs_default = info.default && (!info.sized || (info.wire && !fieldless));
+            let needs_default = info.default && !fieldless;
             if !info.sized && fieldless {
                 return Err(Error::new_spanned(&input.ident, "an unsized enum needs a payload variant"));
             }
@@ -106,6 +106,8 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
 /// `FlatLayout::from_init`. Enums also provide `packet::init::Variant` for
 /// each variant and implement `FlatEnum` with `tag()`, `view()` and `view_mut()`.
 /// Use `packet::Tag`, `packet::Ref` and `packet::Mut` to match their results.
+/// Flat types cannot implement `Drop`. Unsized enums support `Debug`, `PartialEq`,
+/// `Eq`, `Hash`, `PartialOrd` and `Ord` derives through the active variant's view.
 ///
 /// # Usage examples
 ///
@@ -127,7 +129,9 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
 /// + `sized: bool`, optional, `true` by default. Whether structure is sized or not.
 /// + `tag_type: str`, for `enum` declaration only, optional, `"u8"` by default.
 ///   The type used for enum variant index. Possible values: `"u8"`, `"u16"`, `"u32"`.
-/// + `default: bool`, optional, `false` by default. Whether to create default constructors (see `FlatDefault`).
+/// + `default = true` implements `Default` for sized types and `FlatDefault`
+///   with a named `packet::DefaultInit` emplacer for unsized types. On an enum
+///   mark one variant with `#[default]`. Only its fields need defaults.
 ///
 /// The following flags default to `false` and can be combined.
 ///
@@ -162,9 +166,8 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     };
     let mut derives = items::wire_value::Derives::default();
     let mut proof = quote! {};
-    let sized_wire_enum =
-        ctx.info.wire && ctx.info.sized && matches!(input.data, Data::Enum(_)) && !items::enum_::is_c_like(&input);
-    if sized_wire_enum {
+    let payload_enum = matches!(input.data, Data::Enum(_)) && !items::enum_::is_c_like(&input);
+    if payload_enum {
         derives = match items::wire_value::prepare(&mut ctx, &mut input) {
             Ok(derives) => derives,
             Err(error) => return error.into_compile_error().into(),
@@ -197,16 +200,18 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
                     }
                 };
             }
-            for variant in &mut data.variants {
-                variant.attrs.retain(|a| !a.path().is_ident("default"));
-            }
             EnumRepr::Native
         } else {
             EnumRepr::Stored
         });
+        if ctx.default_variant.is_some() {
+            for variant in &mut data.variants {
+                variant.attrs.retain(|a| !a.path().is_ident("default"));
+            }
+        }
     }
 
-    let derive_default = (ctx.info.sized && ctx.info.default && !sized_wire_enum).then(|| quote!(#[derive(Default)]));
+    let derive_default = (ctx.info.sized && ctx.info.default && !payload_enum).then(|| quote!(#[derive(Default)]));
     let (definition, storage) = match ctx.enum_repr {
         None => (quote! { #derive_default #[repr(C)] #input }, quote! {}),
         Some(EnumRepr::Stored) if ctx.info.sized => items::sized_enum::struct_(&ctx, &input),
@@ -226,8 +231,9 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     });
     let enum_impl = ctx.enum_repr.map(|_| items::enum_::impl_(&ctx, &input));
     let init_struct = items::init::struct_(&input);
+    let default_struct = (!ctx.info.sized && ctx.info.default).then(|| items::init::default_struct(&input));
     let init_impl = items::init::impl_(&ctx, &input);
-    let wire_traits = sized_wire_enum.then(|| items::wire_value::impls(&ctx, &input, &derives));
+    let enum_traits = payload_enum.then(|| items::wire_value::impls(&ctx, &input, &derives));
     let unsized_layout = (!ctx.info.sized).then(|| {
         let align = items::align_as::struct_(&ctx, &input);
         let base = items::base::impl_(&ctx, &input);
@@ -256,10 +262,11 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
             #storage
             #enum_items
             #init_struct
+            #default_struct
         }
         #enum_impl
         #init_impl
-        #wire_traits
+        #enum_traits
         #unsized_layout
         #base_self_impl
         #cast_impl

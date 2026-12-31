@@ -157,6 +157,30 @@
 //! let _ = protocol::header::Init { kind: 1u8, reserved: 0u8 };
 //! ```
 //!
+//! Flat values can be copied without running destructors.
+//!
+//! ```compile_fail,E0119
+//! #[flatty::flat]
+//! struct Owned(u8);
+//! impl Drop for Owned { fn drop(&mut self) {} }
+//! ```
+//!
+//! Unsized enums support formatting, comparisons and hashing through their
+//! active fields. They cannot derive traits that require a sized value.
+//! Use `default = true` to generate a named `message::DefaultInit` emplacer.
+//!
+//! ```compile_fail
+//! #[flatty::flat(sized = false)]
+//! #[derive(Clone, Copy)]
+//! enum Message { Data(flatty::FlatVec<u8>) }
+//! ```
+//!
+//! ```compile_fail
+//! #[flatty::flat(sized = false)]
+//! #[derive(Default)]
+//! enum Message { #[default] Empty, Data(flatty::FlatVec<u8>) }
+//! ```
+//!
 //! Generated initializers still require [`AsBytes`] to write into `&mut [u8]`.
 //!
 //! ```compile_fail

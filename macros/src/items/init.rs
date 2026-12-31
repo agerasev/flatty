@@ -339,77 +339,64 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     }
 }
 
+pub fn default_struct(input: &DeriveInput) -> TokenStream {
+    let vis = in_child(&input.vis);
+    quote! {
+        /// Construct the default value directly in the supplied storage.
+        #[derive(Clone, Copy, Default, Debug)]
+        #vis struct DefaultInit;
+    }
+}
+
 pub fn impl_default(ctx: &Context, input: &DeriveInput) -> TokenStream {
-    let self_ident = &input.ident;
+    let name = &input.ident;
     let module = &ctx.module;
-    let init_ident = quote!(#module::Init);
-
-    let (self_params, self_args, where_clause) = input.generics.split_for_impl();
-
-    let (ty, body) = match &input.data {
-        Data::Struct(data) => {
-            let args = data.fields.iter().fold(quote! {}, |a, f| {
-                let ty = &f.ty;
-                quote! { #a <#ty as ::flatty::FlatDefault>::DefaultEmplacer, }
-            });
-            let body = match &data.fields {
-                Fields::Unit => quote! {},
-                Fields::Unnamed(..) => {
-                    let items = data.fields.iter().fold(quote! {}, |a, f| {
-                        let ty = &f.ty;
-                        quote! { #a <#ty as ::flatty::FlatDefault>::default_emplacer(), }
-                    });
-                    quote! { (#items) }
-                }
-                Fields::Named(..) => {
-                    let items = data.fields.iter().fold(quote! {}, |a, f| {
-                        let ident = f.ident.as_ref().unwrap();
-                        let ty = &f.ty;
-                        quote! { #a #ident: <#ty as ::flatty::FlatDefault>::default_emplacer(), }
-                    });
-                    quote! { { #items } }
-                }
-            };
-            (quote! { #init_ident<#args> }, quote! { #init_ident #body })
-        }
+    let (params, args, _) = input.generics.split_for_impl();
+    let (init, fields) = match &input.data {
+        Data::Struct(data) => (quote!(#module::Init), &data.fields),
         Data::Enum(data) => {
-            let default_variant = &data.variants[ctx.default_variant.unwrap()];
-            let variant = &default_variant.ident;
-            let ty = quote!(#module::init::#variant);
-            let ty_args = default_variant.fields.iter().fold(quote! {}, |a, f| {
-                let ty = &f.ty;
-                quote! { #a <#ty as ::flatty::FlatDefault>::DefaultEmplacer, }
-            });
-            let body = match &default_variant.fields {
-                Fields::Unit => quote! { #ty },
-                Fields::Unnamed(..) => {
-                    let items = default_variant.fields.iter().fold(quote! {}, |a, f| {
-                        let ty = &f.ty;
-                        quote! { #a <#ty as ::flatty::FlatDefault>::default_emplacer(), }
-                    });
-                    quote! { #ty(#items) }
-                }
-                Fields::Named(..) => {
-                    let items = default_variant.fields.iter().fold(quote! {}, |a, f| {
-                        let ident = f.ident.as_ref().unwrap();
-                        let ty = &f.ty;
-                        quote! { #a #ident: <#ty as ::flatty::FlatDefault>::default_emplacer(), }
-                    });
-                    quote! { #ty { #items } }
-                }
-            };
-            (quote! { #ty<#ty_args> }, body)
+            let variant = &data.variants[ctx.default_variant.unwrap()];
+            let var = &variant.ident;
+            (quote!(#module::init::#var), &variant.fields)
         }
-        _ => unimplemented!(),
+        Data::Union(_) => unreachable!(),
     };
 
+    // All variants must be flat, but only the selected variant needs defaults.
+    // Keep private field types out of the public DefaultEmplacer type.
+    let mut bounds = generic::where_clause(
+        input,
+        quote!(::flatty::Flat + ::core::marker::Sized),
+        Some(quote!(::flatty::Flat)),
+    );
+    let values = fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| {
+            let ty = &field.ty;
+            let member = base::member(field, index);
+            bounds.extend(quote!(#ty: ::flatty::FlatDefault,));
+            quote!(#member: <#ty as ::flatty::FlatDefault>::default_emplacer())
+        })
+        .collect::<Vec<_>>();
+
     quote! {
-        impl #self_params ::flatty::FlatDefault for #self_ident #self_args
-        #where_clause
-        {
-            type DefaultEmplacer = #ty;
+        impl #params ::flatty::FlatDefault for #name #args #bounds {
+            type DefaultEmplacer = #module::DefaultInit;
             fn default_emplacer() -> Self::DefaultEmplacer {
-                #body
+                #module::DefaultInit
+            }
+        }
+
+        // SAFETY: Delegate to the generated initializer for the same target,
+        // preserving the storage, alignment and initialization requirements.
+        unsafe impl #params ::flatty::Emplacer<#name #args> for #module::DefaultInit #bounds {
+            unsafe fn emplace_unchecked<'__flatty_a>(
+                self,
+                bytes: &'__flatty_a mut [::core::mem::MaybeUninit<::core::primitive::u8>],
+            ) -> ::core::result::Result<&'__flatty_a mut #name #args, ::flatty::Error> {
+                let init = #init { #(#values),* };
+                unsafe { <_ as ::flatty::Emplacer<#name #args>>::emplace_unchecked(init, bytes) }
             }
         }
     }

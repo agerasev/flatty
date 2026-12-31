@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod c_like_enum;
+mod defaults;
 mod generics;
 mod not_default;
 mod padding;

@@ -38,6 +38,14 @@ pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
         });
         let bytes_ident = quote! {__flatty_bytes};
         let code = validate_code(ctx, input, &bytes_ident);
+        // All supported tag representations are padding-free integers.
+        // Only a u8 tag has a target-independent byte order and alignment.
+        let byte_tag = (tag_type == "u8").then(|| {
+            quote! {
+                unsafe impl ::flatty::Unaligned for Tag {}
+                unsafe impl ::flatty::Portable for Tag {}
+            }
+        });
         quote! {
             #[allow(dead_code)]
             #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,6 +63,8 @@ pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
             }
 
             unsafe impl ::flatty::Flat for Tag {}
+            unsafe impl ::flatty::AsBytes for Tag {}
+            #byte_tag
         }
     } else {
         panic!("Only enum has tag");

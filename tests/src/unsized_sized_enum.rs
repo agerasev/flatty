@@ -1,7 +1,7 @@
 use flatty::{error::ErrorKind, flat, prelude::*, Aligned};
 
 #[flat(sized = false, default = true)]
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum UnsizedSizedEnum {
     #[default]
     A,
