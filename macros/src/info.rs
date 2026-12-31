@@ -10,6 +10,7 @@ use syn::{
 pub struct Info {
     pub sized: bool,
     pub tag_type: Option<Ident>,
+    pub wire_repr: Option<Ident>,
     pub as_bytes: bool,
     pub unaligned: bool,
     pub portable: bool,
@@ -52,6 +53,7 @@ impl Parse for Info {
         }
 
         let tag_type = params.remove("tag_type").map(parse_lit_ident).transpose()?;
+        let wire_repr = params.remove("wire_repr").map(parse_lit_ident).transpose()?;
         let wire = params.remove("wire").map(parse_lit_bool).transpose()?.unwrap_or(false);
         let mut flag = |name: &str, default: bool| -> Result<bool, ParseError> {
             let Some(lit) = params.remove(name) else {
@@ -61,6 +63,9 @@ impl Parse for Info {
             if wire && !value && matches!(name, "as_bytes" | "unaligned" | "portable") {
                 return Err(ParseError::new(lit.span(), format!("wire = true requires {name} = true")));
             }
+            if wire_repr.is_some() && !value && matches!(name, "unaligned" | "portable") {
+                return Err(ParseError::new(lit.span(), format!("wire_repr requires {name} = true")));
+            }
             Ok(value)
         };
 
@@ -68,9 +73,10 @@ impl Parse for Info {
             sized: flag("sized", true)?,
             tag_type,
             as_bytes: flag("as_bytes", wire)?,
-            unaligned: flag("unaligned", wire)?,
-            portable: flag("portable", wire)?,
+            unaligned: flag("unaligned", wire || wire_repr.is_some())?,
+            portable: flag("portable", wire || wire_repr.is_some())?,
             default: flag("default", false)?,
+            wire_repr,
         };
 
         if !params.is_empty() {

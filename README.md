@@ -97,7 +97,13 @@ Native numbers such as `u32` implement `AsBytes`. Their byte order and alignment
 
 A portable enum can have unused payload bytes. For `AsBytes`, the macro checks that every variant of a sized enum fills the entire representation and rejects generic payload enums where it cannot prove this. Use `#[flat(sized = false, wire = true)]` for variable payload sizes.
 
+For a fixed-width protocol, `#[flat(wire_repr = "WireCommand")]` on a sized enum `Command` generates a separate `WireCommand`. Its variants include explicit reserved bytes. `WireCommand::from(command)` zeroes those bytes and `Command::from(wire_command)` ignores them. The original type keeps its ordinary variants and may still have uninitialized bytes. The option supports non-generic enums whose fields implement `Copy + Wire`.
+
 Use a `#[flat]` tuple struct for ordered fields. Native Rust tuples do not guarantee field order.
+
+### Shared memory
+
+When both peers agree on a native layout, store a `Flat` value in `[MaybeUninit<u8>]`. The handoff must establish that the writer initialized the active fields and has stopped writing. The unsafe `FlatWrap::try_from_wrapped_uninit_bytes` checks the layout and contents under that assumption and returns the storage guard on failure. With `alloc`, `FlatWrap::copy_from(value)` safely takes an independent copy of the occupied storage, including any padding.
 
 ### Streams
 

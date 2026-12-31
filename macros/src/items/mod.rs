@@ -10,3 +10,4 @@ pub mod markers;
 pub mod tag;
 pub mod unsized_;
 pub mod unsized_enum;
+pub mod wire_repr;

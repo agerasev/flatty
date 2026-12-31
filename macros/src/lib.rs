@@ -30,6 +30,11 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
     }
 
     check_attrs(&input.attrs)?;
+    if let Some(name) = &info.wire_repr {
+        if !info.sized || !input.generics.params.is_empty() || !matches!(input.data, Data::Enum(_)) {
+            return Err(Error::new_spanned(name, "wire_repr requires a sized, non-generic enum"));
+        }
+    }
     let mut default = None;
     match &input.data {
         Data::Struct(data) => {
@@ -123,6 +128,10 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
 /// + `portable = true` implements `Portable`, requiring platform-independent fields and a
 ///   `u8` tag. The representation may contain padding or inactive payload bytes.
 /// + `wire = true` enables all three flags, satisfying the blanket `Wire` implementation.
+/// + `wire_repr = "Name"` generates a separate fixed-width `Wire` enum with
+///   explicit reserved bytes and lossless `From` conversions of the payload.
+///   The original enum implements `Portable` and `Unaligned`. Requires a sized,
+///   non-generic enum with `Copy + Wire` fields.
 #[proc_macro_attribute]
 pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut ctx = Context {
@@ -270,6 +279,11 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     let cast_impl = items::cast::impl_(&ctx, &input);
     let flat_impl = items::flat::impl_(&ctx, &input);
     let marker_impls = items::markers::impls(&ctx, &input);
+    let wire_repr = ctx
+        .info
+        .wire_repr
+        .as_ref()
+        .map(|name| items::wire_repr::generate(&input, name));
 
     TokenStream::from(quote! {
         #specific
@@ -278,6 +292,7 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
         #cast_impl
         #flat_impl
         #marker_impls
+        #wire_repr
     })
 }
 

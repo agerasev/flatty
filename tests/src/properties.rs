@@ -76,6 +76,49 @@ fn portable_enum_validates_only_active_storage() {
     assert_eq!(Optional::validate(&[1, 2]).unwrap_err().kind, ErrorKind::InvalidData);
 }
 
+#[flat(wire_repr = "WireCommand")]
+#[derive(Debug, PartialEq)]
+enum Command {
+    Stop,
+    Toggle(Bool),
+    Set { port: u8, value: [u8; 3] },
+}
+
+#[test]
+fn fixed_width_wire_enum_initializes_only_its_own_reserved_bytes() {
+    fn check<T: Wire>() {}
+    check::<WireCommand>();
+    let stop = WireCommand::from(Command::Stop);
+    assert_eq!(stop.used_bytes(), [0; 5]);
+    let toggle = WireCommand::from(Command::Toggle(Bool::True));
+    assert_eq!(toggle.used_bytes(), [1, 1, 0, 0, 0]);
+    let set = WireCommand::from(Command::Set {
+        port: 2,
+        value: [3, 4, 5],
+    });
+    assert_eq!(set.used_bytes(), [2, 2, 3, 4, 5]);
+    assert_eq!(
+        Command::from(set),
+        Command::Set {
+            port: 2,
+            value: [3, 4, 5]
+        }
+    );
+
+    let old = WireCommand::from_bytes(&[1, 0, 0xaa, 0xbb, 0xcc]).unwrap();
+    assert_eq!(Command::from(*old), Command::Toggle(Bool::False));
+    assert_eq!(WireCommand::validate(&[1, 2, 0, 0, 0]).unwrap_err().pos, 1);
+    assert!(WireCommand::validate(&[3; 5]).is_err());
+    assert!(WireCommand::validate(&[0; 4]).is_err());
+}
+
+#[test]
+fn compact_copy_preserves_uninitialized_variant_storage() {
+    let saved = flatty::FlatWrap::copy_from(&Command::Stop);
+    assert_eq!(*saved, Command::Stop);
+    assert_eq!(saved.as_uninit_bytes().len(), 5);
+}
+
 #[flat(sized = false, as_bytes = true)]
 enum NativeMessage {
     Empty,
