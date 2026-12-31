@@ -1,5 +1,5 @@
 [workspace.package]
-version = "0.1.0-rc.8"
+version = "0.1.0-rc.9"
 edition = "2021"
 rust-version = "1.101"
 
@@ -11,11 +11,11 @@ readme = "README.md"
 
 [workspace.dependencies]
 stavec = { version = "0.5.0", default-features = false }
-flatty-macros = { path = "macros", version = "0.1.0-rc.8" }
-flatty-base = { path = "base", version = "0.1.0-rc.8", default-features = false }
-flatty-wire = { path = "wire", version = "0.1.0-rc.8", default-features = false }
-flatty-containers = { path = "containers", version = "0.1.0-rc.8", default-features = false }
-flatty = { path = ".", version = "0.1.0-rc.8", default-features = false }
+flatty-macros = { path = "macros", version = "0.1.0-rc.9" }
+flatty-base = { path = "base", version = "0.1.0-rc.9", default-features = false }
+flatty-wire = { path = "wire", version = "0.1.0-rc.9", default-features = false }
+flatty-containers = { path = "containers", version = "0.1.0-rc.9", default-features = false }
+flatty = { path = ".", version = "0.1.0-rc.9", default-features = false }
 
 [package]
 name = "flatty"
