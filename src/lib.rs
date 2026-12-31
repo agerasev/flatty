@@ -35,6 +35,10 @@
 //! assert_eq!(header.as_bytes(), &[1, 42, 0]);
 //! ```
 //!
+//! Use [`Wire::from_bytes_exact`] for a frame containing one message.
+//! [`Wire::split_prefix`] borrows the first self-delimiting message and
+//! returns the remaining input. Both use the value's occupied size.
+//!
 //! For general flat values, [`as_uninit_bytes`](traits::FlatLayout::as_uninit_bytes)
 //! permits copying the whole representation without reading padding as integers.
 //!
@@ -122,6 +126,10 @@
 //! which can be a sized flat value or another initializer.
 //! For sized types, [`FlatLayout::from_init`] returns an owned value.
 //! The same initializer works with [`FlatLayout::new_in_place`].
+//! [`Emplacer::size_hint`] estimates the space needed in bytes, including
+//! alignment. It can return `None` if the size depends on an iterator.
+//! With the `alloc` feature, `FlatOwned::with_capacity(bytes, init)`
+//! allocates aligned storage and constructs the value there.
 //!
 //! ```
 //! use flatty::{flat, FlatEnum, FlatLayout};
@@ -258,12 +266,15 @@
 //!
 //! + Unit type (`()`).
 //! + Signed and unsigned integers ([`u8`], [`i8`], [`u16`], [`i16`], [`u32`], [`i32`], [`u64`], [`i64`], [`u128`], [`i128`], [`usize`], [`isize`]).
+//! + [`bool`], [`char`] and [`core::num::NonZero`] integers with checked representations.
 //! + Floating-point numbers ([`f32`], [`f64`]).
 //! + Array of some sized flat type ([`[T; N]`](array)` where T: `[`Flat`]).
 //!
 //! ## Unsized
 //!
-//! + Flat vector ([`FlatVec<T, L = usize>`](FlatVec)).
+//! + [`FlatVec`] for sized elements.
+//! + [`FlexVec`] for variable-size elements.
+//! + [`FlatString`] for UTF-8 text.
 //!
 //! # User-defined types
 //!

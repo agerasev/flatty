@@ -64,6 +64,8 @@ The last field of a `#[flat(sized = false)]` struct can be [dynamically sized](h
 
 Use `FlatVec<T, L>` for fixed-size elements and `FlexVec<T, L>` for variable-size elements. The length or offset type `L` determines which lengths fit in the header. For repeated appends, keep a `FlexVec::appender()` so each push can start at the previous item.
 
+The length of a vector and its backing capacity serve different purposes. For example, a `FlatVec<u8, u8>` holding three elements in a 16-byte allocation has four occupied bytes, including the length. Its `used_bytes()` returns those four bytes. Its `as_bytes()` exposes all 16, so every spare slot must be initialized. A slot can also be swapped between vectors with different length types. Flatty initializes spare slots when constructing the vector. Removing an element does not erase its bytes.
+
 ### In-place initialization
 
 An emplacer initializes a value directly in the supplied storage. A sized flat value is its own emplacer. An emplacer for a dynamically sized type uses the buffer length to determine how much storage is available.
@@ -91,6 +93,8 @@ assert!(matches!(report.status.view(), status::Ref::Ready(42)));
 
 For any `E: FlatEnum`, `tag()`, `view()` and `view_mut()` return `E::Tag`, `E::Ref<'_>` and `E::Mut<'_>`. Payload views contain field references. For a fieldless enum the methods borrow the enum directly.
 
+For a sized type, `#[flat(default = true)]` generates `Default`. For an unsized type it generates `FlatDefault` with a named `report::DefaultInit`. On an enum mark the selected variant with `#[default]`. Only that variant needs defaultable fields.
+
 Use `new_in_place` or `default_in_place` with `&mut [MaybeUninit<u8>]`. With the `alloc` feature, `Aligned::new(size, align)` provides such storage. Use `Aligned::zeroed` or `Aligned::from_slice` when you need an initialized buffer instead.
 
 For an `AsBytes` target, call `emplacer.emplace_bytes(&mut buf)` directly on initialized bytes. To write a custom initializer in safe Rust, use `emplacer::from_fn`. It checks alignment and size, zeroes the target's storage, calls your writer and validates the result. If the writer fails, the buffer remains initialized but its contents may have changed.
@@ -108,11 +112,17 @@ assert_eq!(*init.emplace_bytes(&mut buf).unwrap(), Bool::True);
 
 For fallible replacement, end the existing borrow and call `new_in_place` again on the original storage. Calling `assign_in_place` on a live value is unsafe because a failing emplacer may leave a partially written value. The caller must guarantee validity even on error or panic.
 
+An emplacer can report an estimated backing size in bytes through `size_hint()`. Generated initializers include the header, active payload and final alignment. An unknown tail size or arithmetic overflow returns `None`. For bulk construction, `FlexVec::appender().extend(iter)` uses hints when more items follow, then gives the last item all remaining storage. An underestimated custom hint can cause a short-buffer error. All earlier entries remain valid.
+
+Retry with more space only on `ErrorKind::InsufficientSize`. A `LengthOverflow` means the length or offset cannot be represented, even with more storage. A retry needs a fresh initializer because emplacement consumes it.
+
 ### Validation
 
 `validate(&[u8])` and `from_bytes(&[u8])` are safe for all flat types. They check alignment, size and validity, including enum tags, booleans and container lengths. The latter returns a shared reference. Mutable borrowing of initialized input requires `AsBytes`. Assigning a padded struct through a mutable reference can deinitialize bytes even in a zero-filled buffer.
 
 The same validator accepts `&[MaybeUninit<u8>]` through unsafe `validate_uninit`. The caller must know that the fields selected by the representation are initialized, including the tag and lengths themselves. Padding may remain uninitialized unless the type requires otherwise. For `AsBytes` the entire backing range must be initialized. This also applies to `from_uninit_bytes` and `from_mut_uninit_bytes`. The `_unchecked` casts additionally require correct layout and valid contents.
+
+For a protocol that carries one message per frame, `Wire::from_bytes_exact` rejects trailing bytes. To read consecutive self-delimiting values, `Wire::split_prefix` returns the first value with its storage limited to its occupied bytes and a slice of the remaining input. It rejects zero-length values so a loop always advances.
 
 ### Portability
 
@@ -165,7 +175,9 @@ assert!(matches!(Command::from(frame), Command::Set(0x1234)));
 
 By default, the companion is named `WireCommand`. Override the name with `#[wire(name = "Packet")]`. The derive maps directly named multi-byte numbers to little-endian fields and `bool` to `wire::Bool`. Arrays are mapped element by element. Nested types use their own `WireRepr::Repr`. A sized `Wire` value represents itself, so explicitly big-endian fields keep their byte order. See [flatty-repr](repr/src/lib.rs) for generic bounds and examples.
 
-### Shared memory
+### Owned storage and shared memory
+
+With `alloc`, `FlatOwned<F>` is a `FlatWrap<F, Aligned>`. Use `FlatOwned::with_capacity(bytes, init)` to initialize a value in a fresh allocation. The requested size includes headers and alignment. To supply your own storage and recover it on failure, use `FlatWrap::try_new_in_place` or `try_new_in_place_bytes`. These return the error and the owner together. The contents may have changed.
 
 When both peers agree on a native layout, store a `Flat` value in `[MaybeUninit<u8>]`. The handoff must establish that the writer initialized the active fields and has stopped writing. The unsafe `FlatWrap::try_from_wrapped_uninit_bytes` checks the layout and contents under that assumption and returns the storage guard on failure. With `alloc`, `FlatWrap::copy_from(value)` safely takes an independent copy of the occupied storage, including any padding.
 
