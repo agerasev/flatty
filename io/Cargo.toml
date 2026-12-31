@@ -1,7 +1,8 @@
 [package]
 name = "flatty-io"
-version = "0.1.0-rc.6"
+version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 description = "Flat message transfer"
 authors.workspace = true
@@ -10,15 +11,18 @@ license.workspace = true
 
 [features]
 default = ["async", "blocking", "io"]
-async = ["futures"]
+async = ["dep:futures-io"]
 blocking = []
-io = ["std"]
-std = ["flatty/std"]
+io = ["std", "dep:flatty-containers", "futures-io?/std"]
+std = []
 
 [dependencies]
-flatty = { workspace = true, default-features = false }
-futures = { version = "0.3.25", optional = true }
+flatty-base.workspace = true
+flatty-containers = { workspace = true, features = ["alloc"], optional = true }
+futures-io = { version = "0.3.25", default-features = false, optional = true }
 
 [dev-dependencies]
+flatty.workspace = true
+futures = "0.3.25"
 async-ringbuf = "0.2.0-rc.4"
 ringbuf-blocking = "0.1.0-rc.2"

@@ -1,3 +1,8 @@
+// Cargo enables the futures-io traits only when both async and io are
+// selected. The dependency itself is an empty no_std crate without io.
+#[cfg(not(feature = "io"))]
+use futures_io as _;
+
 #[cfg(feature = "io")]
 mod io;
 mod recv;

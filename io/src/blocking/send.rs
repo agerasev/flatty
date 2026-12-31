@@ -1,11 +1,8 @@
 #[cfg(feature = "io")]
 use crate::IoBuffer;
 use crate::SendError;
-use core::{
-    marker::PhantomData,
-    ops::{Deref, DerefMut},
-};
-use flatty::{self, prelude::*, Emplacer};
+use core::{marker::PhantomData, ops::DerefMut};
+use flatty_base::traits::Wire;
 #[cfg(feature = "io")]
 use std::io::Write;
 
@@ -23,7 +20,7 @@ pub unsafe trait WriteBuffer: DerefMut<Target = [u8]> {
     /// Allocate some fixed amount of bytes in the buffer.
     fn alloc(&mut self) -> Result<(), Self::Error>;
 
-    /// Send exactly `count` bytes from buffer.
+    /// Send a frame of exactly `count` bytes. Reject empty frames.
     /// Remaining bytes are discarded.
     fn write_all(&mut self, count: usize) -> Result<(), Self::Error>;
 }
@@ -55,15 +52,17 @@ pub type IoSender<M, P> = Sender<M, IoBuffer<P>>;
 
 #[cfg(feature = "io")]
 impl<M: Wire + ?Sized, P: Write> IoSender<M, P> {
+    /// Allocate exactly `max_msg_len` bytes for each outgoing message.
     pub fn io(pipe: P, max_msg_len: usize) -> Self {
-        Self::new(IoBuffer::new(pipe, 2 * max_msg_len.max(M::MIN_SIZE), M::ALIGN))
+        Self::new(IoBuffer::new(pipe, max_msg_len, M::ALIGN))
     }
 }
 
 impl<M: Wire + ?Sized, B: WriteBuffer> Sender<M, B> {
     pub fn alloc(&mut self) -> Result<UninitSendGuard<'_, M, B>, SendError<B::Error>> {
         self.buffer.alloc()?;
-        Ok(UninitSendGuard::new(&mut self.buffer))
+        // SAFETY: WriteBuffer guarantees stable storage after allocation.
+        Ok(unsafe { UninitSendGuard::new(&mut self.buffer) })
     }
 }
 
@@ -74,60 +73,11 @@ impl<M: Wire + ?Sized, B: WriteBuffer> SendGuard<'_, M, B> {
     }
 }
 
-pub struct SendGuard<'a, M: Wire + ?Sized, B: WriteBuffer + 'a, const INIT: bool = true> {
-    pub(crate) buffer: &'a mut B,
-    _ghost: PhantomData<M>,
-}
+#[doc(hidden)]
+pub enum Blocking {}
+
+/// A borrowed outgoing frame.
+pub type SendGuard<'a, M, B, const INIT: bool = true> = crate::common::guard::SendGuard<'a, M, B, Blocking, INIT>;
 
 /// A guard whose bytes are initialized but may not yet contain a valid message.
 pub type UninitSendGuard<'a, M, B> = SendGuard<'a, M, B, false>;
-
-impl<'a, M: Wire + ?Sized, B: WriteBuffer + 'a> UninitSendGuard<'a, M, B> {
-    pub(crate) fn new(buffer: &'a mut B) -> Self {
-        Self {
-            buffer,
-            _ghost: PhantomData,
-        }
-    }
-
-    pub fn as_bytes(&self) -> &[u8] {
-        self.buffer
-    }
-    pub fn as_mut_bytes(&mut self) -> &mut [u8] {
-        self.buffer
-    }
-
-    /// # Safety
-    ///
-    /// The buffer must be aligned, large enough, and contain a valid `M`.
-    pub unsafe fn assume_init(self) -> SendGuard<'a, M, B> {
-        SendGuard {
-            buffer: self.buffer,
-            _ghost: PhantomData,
-        }
-    }
-
-    pub fn new_in_place(self, emplacer: impl Emplacer<M>) -> Result<SendGuard<'a, M, B>, flatty::Error> {
-        M::new_in_place_bytes(self.buffer, emplacer)?;
-        Ok(unsafe { self.assume_init() })
-    }
-}
-
-impl<'a, M: Wire + FlatDefault + ?Sized, B: WriteBuffer + 'a> UninitSendGuard<'a, M, B> {
-    pub fn default_in_place(self) -> Result<SendGuard<'a, M, B>, flatty::Error> {
-        self.new_in_place(M::default_emplacer())
-    }
-}
-
-impl<'a, M: Wire + ?Sized, B: WriteBuffer + 'a> Deref for SendGuard<'a, M, B> {
-    type Target = M;
-    fn deref(&self) -> &M {
-        unsafe { M::from_bytes_unchecked(self.buffer) }
-    }
-}
-
-impl<'a, M: Wire + ?Sized, B: WriteBuffer + 'a> DerefMut for SendGuard<'a, M, B> {
-    fn deref_mut(&mut self) -> &mut M {
-        unsafe { M::from_mut_bytes_unchecked(self.buffer) }
-    }
-}
