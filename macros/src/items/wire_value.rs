@@ -31,7 +31,7 @@ pub fn prepare(ctx: &mut Context, input: &mut DeriveInput) -> syn::Result<Derive
     // bytes in a validated input may contain arbitrary initialized data.
     let mut views = Vec::new();
     for attr in core::mem::take(&mut input.attrs) {
-        if !attr.path.is_ident("derive") {
+        if !attr.path().is_ident("derive") {
             input.attrs.push(attr);
             continue;
         }

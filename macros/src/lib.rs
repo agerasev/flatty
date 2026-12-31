@@ -16,7 +16,7 @@ use syn::{ext::IdentExt, parse_macro_input, Attribute, Data, DeriveInput, Error,
 fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> {
     fn check_attrs(attrs: &[Attribute]) -> syn::Result<()> {
         for attr in attrs {
-            if let Some(name) = attr.path.get_ident() {
+            if let Some(name) = attr.path().get_ident() {
                 match name.unraw().to_string().as_str() {
                     "repr" => return Err(Error::new_spanned(attr, "#[flat] sets the representation")),
                     "cfg" | "cfg_attr" => {
@@ -74,7 +74,7 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
             for (index, variant) in data.variants.iter().enumerate() {
                 check_attrs(&variant.attrs)?;
                 if needs_default {
-                    for attr in variant.attrs.iter().filter(|a| a.path.is_ident("default")) {
+                    for attr in variant.attrs.iter().filter(|a| a.path().is_ident("default")) {
                         if default.replace(index).is_some() {
                             return Err(Error::new_spanned(attr, "only one #[default] variant is allowed"));
                         }
@@ -198,7 +198,7 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
                 };
             }
             for variant in &mut data.variants {
-                variant.attrs.retain(|a| !a.path.is_ident("default"));
+                variant.attrs.retain(|a| !a.path().is_ident("default"));
             }
             EnumRepr::Native
         } else {

@@ -49,7 +49,10 @@ impl Parse for Info {
                 .get_ident()
                 .ok_or_else(|| ParseError::new(nv.path.span(), "expected an argument name"))?
                 .to_string();
-            if params.insert(name, &nv.lit).is_some() {
+            let syn::Expr::Lit(value) = &nv.value else {
+                return Err(ParseError::new(nv.value.span(), "expected a literal"));
+            };
+            if params.insert(name, &value.lit).is_some() {
                 return Err(ParseError::new(meta.span(), "duplicate #[flat] argument"));
             }
         }
