@@ -1,6 +1,6 @@
 use crate::{
     context::in_child,
-    items::{base, wire_value::Derives},
+    items::{base, enum_traits::Derives},
     utils::generic,
     Context,
 };

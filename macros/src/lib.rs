@@ -1,3 +1,4 @@
+mod analysis;
 mod context;
 mod info;
 mod items;
@@ -7,89 +8,8 @@ use context::{Context, EnumRepr};
 use info::Info;
 
 use proc_macro::TokenStream;
-use proc_macro2::Span;
 use quote::quote;
-use syn::{ext::IdentExt, parse_macro_input, Attribute, Data, DeriveInput, Error, Ident};
-
-// The generated validators and pointer casts rely on the exact definition seen
-// here, including the field order and the sequence of discriminants.
-fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> {
-    fn check_attrs(attrs: &[Attribute]) -> syn::Result<()> {
-        for attr in attrs {
-            if let Some(name) = attr.path().get_ident() {
-                match name.unraw().to_string().as_str() {
-                    "repr" => return Err(Error::new_spanned(attr, "#[flat] sets the representation")),
-                    "cfg" | "cfg_attr" => {
-                        return Err(Error::new_spanned(attr, "conditional layout is unsupported by #[flat]"))
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Ok(())
-    }
-
-    check_attrs(&input.attrs)?;
-    let mut default = None;
-    match &input.data {
-        Data::Struct(data) => {
-            if let Some(tag) = &info.tag_type {
-                return Err(Error::new_spanned(tag, "tag_type requires an enum"));
-            }
-            if !info.sized && data.fields.is_empty() {
-                return Err(Error::new_spanned(&input.ident, "an unsized struct needs a trailing field"));
-            }
-            for field in &data.fields {
-                check_attrs(&field.attrs)?;
-            }
-        }
-        Data::Enum(data) => {
-            let fieldless = items::enum_::is_c_like(input);
-            let needs_default = info.default && !fieldless;
-            if !info.sized && fieldless {
-                return Err(Error::new_spanned(&input.ident, "an unsized enum needs a payload variant"));
-            }
-            if let Some(tag) = &info.tag_type {
-                if !matches!(tag.to_string().as_str(), "u8" | "u16" | "u32") {
-                    return Err(Error::new_spanned(tag, "expected u8, u16 or u32"));
-                }
-                if (info.portable || info.unaligned) && tag != "u8" {
-                    return Err(Error::new_spanned(tag, "portable or unaligned enums require a u8 tag"));
-                }
-            }
-            if info.as_bytes && !info.wire && info.sized && !input.generics.params.is_empty() && !fieldless {
-                return Err(Error::new_spanned(
-                    &input.generics,
-                    "cannot prove that every variant of a generic sized enum initializes all bytes",
-                ));
-            }
-            for (index, variant) in data.variants.iter().enumerate() {
-                check_attrs(&variant.attrs)?;
-                if needs_default {
-                    for attr in variant.attrs.iter().filter(|a| a.path().is_ident("default")) {
-                        if default.replace(index).is_some() {
-                            return Err(Error::new_spanned(attr, "only one #[default] variant is allowed"));
-                        }
-                    }
-                }
-                if let Some((_, value)) = &variant.discriminant {
-                    return Err(Error::new_spanned(value, "#[flat] requires implicit discriminants"));
-                }
-                for field in &variant.fields {
-                    check_attrs(&field.attrs)?;
-                }
-            }
-            if needs_default && default.is_none() {
-                return Err(Error::new_spanned(
-                    &input.ident,
-                    "default = true requires a #[default] variant",
-                ));
-            }
-        }
-        Data::Union(_) => return Err(Error::new_spanned(input, "#[flat] does not support unions")),
-    }
-    Ok(default)
-}
+use syn::{parse_macro_input, DeriveInput, Error};
 
 /// Attribute macro that creates a flat type from `struct` or `enum` declaration.
 ///
@@ -143,62 +63,34 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
 #[proc_macro_attribute]
 pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     let info = parse_macro_input!(attr as Info);
-    let mut input = parse_macro_input!(item as DeriveInput);
-    utils::generic::resolve_self(&mut input);
-    let ident = input.ident.clone();
-    let mut ctx = Context {
-        module: info.module.clone().unwrap_or_else(|| context::module_name(&ident)),
-        info,
-        enum_repr: None,
-        default_variant: None,
-    };
-    let mut derives = items::wire_value::Derives::default();
-    let mut proof = quote! {};
-    let payload_enum = matches!(input.data, Data::Enum(_)) && !items::enum_::is_c_like(&input);
-    if payload_enum {
-        derives = match items::wire_value::prepare(&mut ctx, &mut input) {
-            Ok(derives) => derives,
-            Err(error) => return error.into_compile_error().into(),
-        };
-    }
-    ctx.default_variant = match check_layout(&ctx.info, &input) {
-        Ok(default) => default,
-        Err(error) => return error.into_compile_error().into(),
-    };
-    if let Data::Enum(data) = &mut input.data {
-        ctx.info.tag_type.get_or_insert_with(|| Ident::new("u8", Span::call_site()));
-        ctx.enum_repr = Some(if !ctx.info.sized {
-            EnumRepr::Stored
-        } else if data.variants.iter().all(|v| v.fields.is_empty()) {
-            EnumRepr::Fieldless
-        } else if !ctx.info.wire {
-            EnumRepr::Native
-        } else if let Some(pattern) = items::enum_::matching_fields(data) {
-            // Syntactic equality only selects a candidate. For concrete
-            // types the AsBytes assertions check the real target layout.
-            // For generics rustc must unify every corresponding binding.
-            if !input.generics.params.is_empty() && data.variants.len() > 1 {
-                let (params, args, bounds) = input.generics.split_for_impl();
-                proof = quote! {
-                    impl #params #ident #args #bounds {
-                        #[allow(dead_code)]
-                        fn __flatty_check_fields(&self) {
-                            let (#pattern) = self;
-                        }
-                    }
-                };
-            }
-            EnumRepr::Native
-        } else {
-            EnumRepr::Stored
-        });
-        if ctx.default_variant.is_some() {
-            for variant in &mut data.variants {
-                variant.attrs.retain(|a| !a.path().is_ident("default"));
+    let input = parse_macro_input!(item as DeriveInput);
+    analysis::analyze(info, input)
+        .map(generate)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+fn generate(
+    analysis::Analysis {
+        ctx,
+        input,
+        derives,
+        field_pattern,
+    }: analysis::Analysis,
+) -> proc_macro2::TokenStream {
+    let payload_enum = ctx.enum_repr.is_some() && !ctx.fieldless();
+    let proof = field_pattern.map(|pattern| {
+        let ident = &input.ident;
+        let (params, args, bounds) = input.generics.split_for_impl();
+        quote! {
+            impl #params #ident #args #bounds {
+                #[allow(dead_code)]
+                fn __flatty_check_fields(&self) {
+                    let (#pattern) = self;
+                }
             }
         }
-    }
-
+    });
     let derive_default = (ctx.info.sized && ctx.info.default && !payload_enum).then(|| quote!(#[derive(Default)]));
     let (definition, storage) = match ctx.enum_repr {
         None => (quote! { #derive_default #[repr(C)] #input }, quote! {}),
@@ -221,7 +113,7 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     let init_struct = items::init::struct_(&input);
     let default_struct = (!ctx.info.sized && ctx.info.default).then(|| items::init::default_struct(&input));
     let init_impl = items::init::impl_(&ctx, &input);
-    let enum_traits = payload_enum.then(|| items::wire_value::impls(&ctx, &input, &derives));
+    let enum_traits = payload_enum.then(|| items::enum_traits::impls(&ctx, &input, &derives));
     let unsized_layout = (!ctx.info.sized).then(|| {
         let align = items::align_as::struct_(&ctx, &input);
         let base = items::base::impl_(&ctx, &input);
@@ -237,7 +129,7 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     let cast_impl = items::cast::impl_(&ctx, &input);
     let flat_impl = items::flat::impl_(&ctx, &input);
     let marker_impls = items::markers::impls(&ctx, &input);
-    TokenStream::from(quote! {
+    quote! {
         #definition
         #proof
         #vis mod #module {
@@ -254,7 +146,7 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
         #cast_impl
         #flat_impl
         #marker_impls
-    })
+    }
 }
 
 /// Generate a separate wire representation. Re-exported by `flatty-repr`.
@@ -263,79 +155,4 @@ pub fn wire_repr(item: TokenStream) -> TokenStream {
     items::wire_repr::generate(parse_macro_input!(item as DeriveInput))
         .unwrap_or_else(Error::into_compile_error)
         .into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use syn::parse_quote;
-
-    #[test]
-    fn diagnose_invalid_shapes_before_generating_layouts() {
-        let unsized_info: Info = parse_quote!(sized = false);
-        let tag_info: Info = parse_quote!(tag_type = "u16");
-        for (info, item, expected) in [
-            (
-                &tag_info,
-                parse_quote!(
-                    struct S(u8);
-                ),
-                "tag_type requires an enum",
-            ),
-            (
-                &unsized_info,
-                parse_quote!(
-                    struct Empty;
-                ),
-                "an unsized struct needs a trailing field",
-            ),
-            (
-                &unsized_info,
-                parse_quote!(
-                    enum E {
-                        A,
-                        B,
-                    }
-                ),
-                "an unsized enum needs a payload variant",
-            ),
-        ] {
-            assert_eq!(check_layout(info, &item).unwrap_err().to_string(), expected);
-        }
-    }
-
-    #[test]
-    fn require_one_default_variant_for_unsized_enum_defaults() {
-        let info: Info = parse_quote!(sized = false, default = true);
-        let missing = parse_quote!(
-            enum E {
-                A,
-                B(u8),
-            }
-        );
-        let duplicate = parse_quote!(
-            enum E {
-                #[default]
-                A,
-                #[default]
-                B(u8),
-            }
-        );
-        let valid = parse_quote!(
-            enum E {
-                A,
-                #[default]
-                B(u8),
-            }
-        );
-        assert_eq!(
-            check_layout(&info, &missing).unwrap_err().to_string(),
-            "default = true requires a #[default] variant"
-        );
-        assert_eq!(
-            check_layout(&info, &duplicate).unwrap_err().to_string(),
-            "only one #[default] variant is allowed"
-        );
-        assert_eq!(check_layout(&info, &valid).unwrap(), Some(1));
-    }
 }
