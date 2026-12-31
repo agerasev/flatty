@@ -8,6 +8,7 @@ use syn::{
 
 #[derive(Clone, Debug)]
 pub struct Info {
+    pub module: Option<Ident>,
     pub sized: bool,
     pub tag_type: Option<Ident>,
     pub wire: bool,
@@ -53,6 +54,7 @@ impl Parse for Info {
             }
         }
 
+        let module = params.remove("module").map(parse_lit_ident).transpose()?;
         let tag_type = params.remove("tag_type").map(parse_lit_ident).transpose()?;
         let wire_repr = params.remove("wire_repr").map(parse_lit_ident).transpose()?;
         let wire = params.remove("wire").map(parse_lit_bool).transpose()?.unwrap_or(false);
@@ -71,6 +73,7 @@ impl Parse for Info {
         };
 
         let info = Info {
+            module,
             sized: flag("sized", true)?,
             tag_type,
             as_bytes: flag("as_bytes", wire)?,

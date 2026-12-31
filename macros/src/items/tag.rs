@@ -28,8 +28,7 @@ pub fn validate_code(ctx: &Context, input: &DeriveInput, bytes_ident: &TokenStre
 pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     if let Data::Enum(data) = &input.data {
         let tag_type = ctx.info.tag_type.as_ref().unwrap();
-        let vis = &input.vis;
-        let tag = &ctx.idents.tag;
+        let vis = crate::context::in_child(&input.vis);
         let variants = data.variants.iter().fold(quote! {}, |accum, var| {
             let ident = &var.ident;
             quote! {
@@ -43,11 +42,11 @@ pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
             #[allow(dead_code)]
             #[derive(Clone, Copy, PartialEq, Eq, Debug)]
             #[repr(#tag_type)]
-            #vis enum #tag {
+            #vis enum Tag {
                 #variants
             }
 
-            unsafe impl ::flatty::traits::FlatValidate for #tag {
+            unsafe impl ::flatty::traits::FlatValidate for Tag {
                 unsafe fn validate_unchecked(
                     #bytes_ident: &[::core::mem::MaybeUninit<::core::primitive::u8>],
                 ) -> ::core::result::Result<(), ::flatty::Error> {
@@ -55,27 +54,9 @@ pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
                 }
             }
 
-            unsafe impl ::flatty::Flat for #tag {}
+            unsafe impl ::flatty::Flat for Tag {}
         }
     } else {
         panic!("Only enum has tag");
-    }
-}
-
-pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
-    let Data::Enum(data) = &input.data else { unreachable!() };
-    let ident = &input.ident;
-    let (params, args, bounds) = input.generics.split_for_impl();
-    let tag = &ctx.idents.tag;
-    let body = if ctx.stored() {
-        quote! { self.storage.tag() }
-    } else {
-        let variants = data.variants.iter().map(|v| &v.ident);
-        quote! { match self { #(Self::#variants { .. } => #tag::#variants,)* } }
-    };
-    quote! {
-        impl #params #ident #args #bounds {
-            pub fn tag(&self) -> #tag { #body }
-        }
     }
 }

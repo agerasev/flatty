@@ -1,7 +1,7 @@
 use super::common::*;
 use crate::{AsyncReceiver, AsyncSender, RecvError};
 use async_ringbuf::{traits::*, AsyncHeapRb};
-use flatty::{vec::FromIterator, wire::le::I32};
+use flatty::{vec::FromIterator, wire::le::I32, FlatEnum};
 use futures::{executor::block_on, join};
 
 #[test]
@@ -26,7 +26,7 @@ fn unique() {
                     .alloc()
                     .await
                     .unwrap()
-                    .new_in_place(TestMsgInitB(I32::from(123456)))
+                    .new_in_place(test_msg::init::B(I32::from(123456)))
                     .unwrap()
                     .send()
                     .await
@@ -36,7 +36,7 @@ fn unique() {
                     .alloc()
                     .await
                     .unwrap()
-                    .new_in_place(TestMsgInitC(FromIterator((0..7).map(I32::from))))
+                    .new_in_place(test_msg::init::C(FromIterator((0..7).map(I32::from))))
                     .unwrap()
                     .send()
                     .await
@@ -47,24 +47,24 @@ fn unique() {
 
                 {
                     let guard = receiver.recv().await.unwrap();
-                    match guard.as_ref() {
-                        TestMsgRef::A => (),
+                    match guard.view() {
+                        test_msg::Ref::A => (),
                         _ => panic!(),
                     }
                 }
 
                 {
                     let guard = receiver.recv().await.unwrap();
-                    match guard.as_ref() {
-                        TestMsgRef::B(x) => assert_eq!(i32::from(*x), 123456),
+                    match guard.view() {
+                        test_msg::Ref::B(x) => assert_eq!(i32::from(*x), 123456),
                         _ => panic!(),
                     }
                 }
 
                 {
                     let guard = receiver.recv().await.unwrap();
-                    match guard.as_ref() {
-                        TestMsgRef::C(v) => {
+                    match guard.view() {
+                        test_msg::Ref::C(v) => {
                             assert!(v.iter().copied().map(i32::from).eq(0..7));
                         }
                         _ => panic!(),

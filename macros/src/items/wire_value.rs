@@ -1,6 +1,6 @@
 use crate::{items::base, Context};
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::quote;
 use syn::{parse_quote, punctuated::Punctuated, Data, DeriveInput, Path, Token};
 
 #[derive(Default)]
@@ -52,12 +52,14 @@ pub fn prepare(ctx: &mut Context, input: &mut DeriveInput) -> syn::Result<Derive
 
 pub fn impls(ctx: &Context, input: &DeriveInput, derives: &Derives) -> TokenStream {
     let name = &input.ident;
+    let Data::Enum(data) = &input.data else { unreachable!() };
     let (_, args, _) = input.generics.split_for_impl();
     let mut result = TokenStream::new();
     if let Some(index) = ctx.default_variant {
-        let Data::Enum(data) = &input.data else { unreachable!() };
         let variant = &data.variants[index];
-        let init = format_ident!("{}Init{}", name, variant.ident);
+        let module = &ctx.module;
+        let var = &variant.ident;
+        let init = quote!(#module::init::#var);
         let mut generics = input.generics.clone();
         let fields = variant
             .fields
@@ -82,17 +84,13 @@ pub fn impls(ctx: &Context, input: &DeriveInput, derives: &Derives) -> TokenStre
             }
         });
     }
-    let view = &ctx.idents.ref_;
-    let mut view_generics = input.generics.clone();
-    view_generics.params.insert(0, parse_quote!('__flatty_view));
-    let (_, view_args, _) = view_generics.split_for_impl();
     for path in &derives.0 {
         let (trait_, method) = match path.segments.last().unwrap().ident.to_string().as_str() {
             "Debug" => (
                 quote!(::core::fmt::Debug),
                 quote! {
                     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                        ::core::fmt::Debug::fmt(&self.as_ref(), f)
+                        ::core::fmt::Debug::fmt(&::flatty::FlatEnum::view(self), f)
                     }
                 },
             ),
@@ -100,7 +98,7 @@ pub fn impls(ctx: &Context, input: &DeriveInput, derives: &Derives) -> TokenStre
                 quote!(::core::cmp::PartialEq),
                 quote! {
                     fn eq(&self, other: &Self) -> ::core::primitive::bool {
-                        ::core::cmp::PartialEq::eq(&self.as_ref(), &other.as_ref())
+                        ::core::cmp::PartialEq::eq(&::flatty::FlatEnum::view(self), &::flatty::FlatEnum::view(other))
                     }
                 },
             ),
@@ -109,7 +107,7 @@ pub fn impls(ctx: &Context, input: &DeriveInput, derives: &Derives) -> TokenStre
                 quote!(::core::hash::Hash),
                 quote! {
                     fn hash<__FlattyHasher: ::core::hash::Hasher>(&self, state: &mut __FlattyHasher) {
-                        ::core::hash::Hash::hash(&self.as_ref(), state)
+                        ::core::hash::Hash::hash(&::flatty::FlatEnum::view(self), state)
                     }
                 },
             ),
@@ -117,7 +115,7 @@ pub fn impls(ctx: &Context, input: &DeriveInput, derives: &Derives) -> TokenStre
                 quote!(::core::cmp::PartialOrd),
                 quote! {
                     fn partial_cmp(&self, other: &Self) -> ::core::option::Option<::core::cmp::Ordering> {
-                        ::core::cmp::PartialOrd::partial_cmp(&self.as_ref(), &other.as_ref())
+                        ::core::cmp::PartialOrd::partial_cmp(&::flatty::FlatEnum::view(self), &::flatty::FlatEnum::view(other))
                     }
                 },
             ),
@@ -125,16 +123,17 @@ pub fn impls(ctx: &Context, input: &DeriveInput, derives: &Derives) -> TokenStre
                 quote!(::core::cmp::Ord),
                 quote! {
                     fn cmp(&self, other: &Self) -> ::core::cmp::Ordering {
-                        ::core::cmp::Ord::cmp(&self.as_ref(), &other.as_ref())
+                        ::core::cmp::Ord::cmp(&::flatty::FlatEnum::view(self), &::flatty::FlatEnum::view(other))
                     }
                 },
             ),
             _ => unreachable!(),
         };
         let mut generics = input.generics.clone();
-        generics.make_where_clause().predicates.push(parse_quote! {
-            for<'__flatty_view> #view #view_args: #trait_
-        });
+        for field in data.variants.iter().flat_map(|v| &v.fields) {
+            let ty = &field.ty;
+            generics.make_where_clause().predicates.push(parse_quote! { #ty: #trait_ });
+        }
         let (params, _, bounds) = generics.split_for_impl();
         result.extend(quote! {
             impl #params #trait_ for #name #args #bounds { #method }

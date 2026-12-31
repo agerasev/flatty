@@ -19,8 +19,8 @@ fn init_a() {
     let use_ = UnsizedSizedEnum::default_in_place(&mut mem).unwrap();
     assert_eq!(use_.size(), 2);
 
-    match use_.as_ref() {
-        UnsizedSizedEnumRef::A => (),
+    match use_.view() {
+        unsized_sized_enum::Ref::A => (),
         _ => panic!(),
     }
 
@@ -30,11 +30,11 @@ fn init_a() {
 #[test]
 fn init_b() {
     let mut mem = Aligned::new(6, 2);
-    let use_ = UnsizedSizedEnum::new_in_place(&mut mem, UnsizedSizedEnumInitB(0xab, 0xcdef)).unwrap();
+    let use_ = UnsizedSizedEnum::new_in_place(&mut mem, unsized_sized_enum::init::B(0xab, 0xcdef)).unwrap();
     assert_eq!(use_.size(), 6);
 
-    match use_.as_ref() {
-        UnsizedSizedEnumRef::B(x, y) => {
+    match use_.view() {
+        unsized_sized_enum::Ref::B(x, y) => {
             assert_eq!(*x, 0xab);
             assert_eq!(*y, 0xcdef);
         }
@@ -51,7 +51,7 @@ fn init_c() {
     let mut mem = Aligned::new(10, 2);
     let use_ = UnsizedSizedEnum::new_in_place(
         &mut mem,
-        UnsizedSizedEnumInitC {
+        unsized_sized_enum::init::C {
             a: 0xab,
             b: 0xcdef,
             c: [0x12, 0x34, 0x56, 0x78],
@@ -60,8 +60,8 @@ fn init_c() {
     .unwrap();
     assert_eq!(use_.size(), 10);
 
-    match use_.as_mut() {
-        UnsizedSizedEnumMut::C { a, b, c } => {
+    match use_.view_mut() {
+        unsized_sized_enum::Mut::C { a, b, c } => {
             assert_eq!(*a, 0xab);
             assert_eq!(*b, 0xcdef);
             assert_eq!(*c, [0x12, 0x34, 0x56, 0x78]);
@@ -85,6 +85,6 @@ fn from_bytes_err() {
 #[test]
 fn init_err() {
     let mut mem = Aligned::new(3, 2);
-    let res = UnsizedSizedEnum::new_in_place(&mut mem, UnsizedSizedEnumInitB(0, 0));
+    let res = UnsizedSizedEnum::new_in_place(&mut mem, unsized_sized_enum::init::B(0, 0));
     assert_eq!(res.err().unwrap().kind, ErrorKind::InsufficientSize);
 }

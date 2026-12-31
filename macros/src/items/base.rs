@@ -92,8 +92,8 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
             )
         }
         Data::Enum(data) => {
-            let tag = &ctx.idents.tag;
-            let storage = format_ident!("__flatty_storage_{}", ident);
+            let module = &ctx.module;
+            let tag = quote!(#module::Tag);
             let min = (0..data.variants.len())
                 .map(layout_ident)
                 .map(|layout| quote! { Self::#layout.min_size })
@@ -112,7 +112,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
                 quote! {
                     #tag::#name => {
                         let offset = Self::#layout.offsets[#idx];
-                        let data = #storage::Storage::data(&self.storage);
+                        let data = #module::storage::Storage::data(&self.storage);
                         let tail = unsafe {
                             <#ty as ::flatty::traits::FlatLayout>::from_uninit_bytes_unchecked(&data[offset..])
                         };
@@ -122,12 +122,12 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
             });
             (
                 quote! { Self::DATA_OFFSET + #min },
-                quote! { Self::DATA_OFFSET + match #storage::Storage::tag(&self.storage) { #(#variants),* } },
+                quote! { Self::DATA_OFFSET + match #module::storage::Storage::tag(&self.storage) { #(#variants),* } },
             )
         }
         Data::Union(_) => unreachable!(),
     };
-    let pointers = unsized_::impl_(ctx, input);
+    let pointers = unsized_::impl_(input);
     quote! {
         unsafe impl #params ::flatty::traits::FlatLayout for #ident #args #where_clause {
             #pointers

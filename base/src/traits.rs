@@ -200,6 +200,30 @@ pub unsafe trait FlatValidate: FlatLayout {
 /// any drop obligations. All supertrait contracts must hold. Prefer `#[flat]`.
 pub unsafe trait Flat: FlatValidate {}
 
+/// Inspect the active variant of a flat enum without depending on its storage.
+///
+/// The generated enum views borrow the active fields. For a fieldless enum
+/// the views are references to the enum itself.
+pub trait FlatEnum: Flat {
+    /// Discriminant of the active variant.
+    type Tag: Flat + Copy + Eq;
+    /// Shared view returned by [`Self::view`].
+    type Ref<'a>
+    where
+        Self: 'a;
+    /// Exclusive view returned by [`Self::view_mut`].
+    type Mut<'a>
+    where
+        Self: 'a;
+
+    /// Identify the active variant without borrowing its payload.
+    fn tag(&self) -> Self::Tag;
+    /// Borrow the active variant for pattern matching.
+    fn view(&self) -> Self::Ref<'_>;
+    /// Borrow the active variant for in-place mutation.
+    fn view_mut(&mut self) -> Self::Mut<'_>;
+}
+
 /// A flat value whose entire representation can be read as bytes.
 ///
 /// Native numbers such as `u32` implement this trait. Their byte order and

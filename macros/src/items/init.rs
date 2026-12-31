@@ -1,5 +1,4 @@
-use crate::{items::base, utils::generic, Context};
-use convert_case::{Case, Casing};
+use crate::{context::in_child, items::base, utils::generic, Context};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{spanned::Spanned, Data, DeriveInput, Field, Fields, Generics, Ident, Index, Visibility};
@@ -63,122 +62,61 @@ fn extend_params<'a, 'b: 'a, I: Iterator<Item = &'a Param<'b>>>(orig: &Generics,
     quote! { #params }
 }
 
-fn variant_ident(init_ident: &Ident, var_ident: &Ident) -> Ident {
-    format_ident!("{}{}", init_ident, var_ident)
-}
-
-pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
-    fn collect_fields(fields: &Fields, prefix: &str, pub_: bool) -> (TokenStream, TokenStream) {
-        let get_vis = |param: &Param| {
-            if pub_ {
-                quote! { pub }
-            } else {
-                let vis = &param.field.vis;
-                quote! { #vis }
-            }
-        };
-        let params = fields_params(fields, prefix);
+pub fn struct_(input: &DeriveInput) -> TokenStream {
+    fn collect_fields(
+        fields: &Fields,
+        params: &[Param],
+        visibility: impl Fn(&Field) -> Visibility,
+    ) -> (TokenStream, TokenStream) {
+        let items = params.iter().map(|param| {
+            let ty = &param.ident;
+            let vis = visibility(param.field);
+            let name = param.field.ident.as_ref().map(|ident| quote! { #ident: });
+            quote! { #vis #name #ty, }
+        });
         match fields {
             Fields::Unit => (quote! {}, quote! {;}),
-            Fields::Unnamed(..) => {
-                let items = params.iter().fold(quote! {}, |accum, param| {
-                    let ty = &param.ident;
-                    let vis = get_vis(param);
-                    quote! { #accum #vis #ty, }
-                });
-                (quote! { ( #items ) }, quote! {;})
-            }
-            Fields::Named(..) => {
-                let items = params.iter().fold(quote! {}, |accum, param| {
-                    let ty = &param.ident;
-                    let fi = param.field.ident.as_ref().unwrap();
-                    let vis = get_vis(param);
-                    quote! { #accum #vis #fi: #ty, }
-                });
-                (quote! { { #items } }, quote! {})
-            }
+            Fields::Unnamed(_) => (quote! { ( #(#items)* ) }, quote! {;}),
+            Fields::Named(_) => (quote! { { #(#items)* } }, quote! {}),
         }
     }
 
-    let init_ident = &ctx.idents.init;
-    let vis = &input.vis;
-
-    let prefix = "";
-    let params = data_params(&input.data, prefix);
+    let vis = in_child(&input.vis);
+    let params = data_params(&input.data, "");
+    let args = make_args(params.iter().flatten());
     match &input.data {
         Data::Struct(data) => {
-            let args = make_args(params.iter().flatten());
-            let (body, semi) = collect_fields(&data.fields, prefix, false);
+            let (body, semi) = collect_fields(&data.fields, &params[0], |field| in_child(&field.vis));
             quote! {
                 #[allow(non_camel_case_types)]
-                #vis struct #init_ident<#args> #body #semi
+                #vis struct Init<#args> #body #semi
             }
         }
         Data::Enum(data) => {
-            let mut items = quote! {};
-            let mut variants = quote! {};
-            let mut namespace_items = quote! {};
-            for (index, var) in data.variants.iter().enumerate() {
-                let var_ident = &var.ident;
-                let prefix = format!("{prefix}__{index}");
-                let (var_body, _) = collect_fields(&var.fields, &prefix, false);
-                variants = quote! {
-                    #variants
-                    #var_ident #var_body,
-                };
+            let variant_vis = in_child(&vis);
+            let mut items = TokenStream::new();
+            let mut variants = TokenStream::new();
+            for (var, fields) in data.variants.iter().zip(&params) {
+                let name = &var.ident;
+                let (body, _) = collect_fields(&var.fields, fields, |_| Visibility::Inherited);
+                variants.extend(quote! { #name #body, });
 
-                let var_init_ident = variant_ident(init_ident, var_ident);
-                namespace_items = quote! {
-                    #namespace_items
-                    #var_init_ident as #var_ident,
-                };
-
-                let var_args = make_args(fields_params(&var.fields, "").iter());
-                let (body, semi) = collect_fields(&var.fields, "", true);
-                items = quote! {
-                    #items
-
-                    #[allow(non_camel_case_types)]
-                    #vis struct #var_init_ident<#var_args> #body #semi
-                }
+                let var_args = make_args(fields.iter());
+                let (body, semi) = collect_fields(&var.fields, fields, |_| variant_vis.clone());
+                items.extend(quote! {
+                    #variant_vis struct #name<#var_args> #body #semi
+                });
             }
-
-            let args = make_args(params.iter().flatten());
-
-            let namespace_name = Ident::new(&init_ident.to_string().as_str().to_case(Case::Snake), init_ident.span());
-            let namespace = if let Visibility::Inherited = vis {
-                quote! {}
-            } else {
-                // A restricted visibility is relative to the declaring module.
-                // Re-exporting from its child adds one more level of `super`.
-                let export = match vis {
-                    Visibility::Restricted(r) if r.path.is_ident("self") => quote!(pub(super)),
-                    Visibility::Restricted(r) if r.path.segments[0].ident == "super" => {
-                        let path = &r.path;
-                        quote!(pub(in super::#path))
-                    }
-                    _ => quote!(#vis),
-                };
-                quote! {
-                    #[allow(unused_imports)]
-                    #vis mod #namespace_name {
-                        #export use super::{
-                            #namespace_items
-                        };
-                    }
-                }
-            };
 
             quote! {
-                #namespace
+                #[allow(non_camel_case_types)]
+                #vis enum Init<#args> { #variants }
 
                 #[allow(non_camel_case_types)]
-                #vis enum #init_ident<#args> { #variants }
-
-                #items
+                #vis mod init { #items }
             }
         }
-        _ => unimplemented!(),
+        Data::Union(_) => unreachable!(),
     }
 }
 
@@ -206,7 +144,8 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     }
 
     let self_ident = &input.ident;
-    let init_ident = &ctx.idents.init;
+    let module = &ctx.module;
+    let init_ident = quote!(#module::Init);
 
     let (_, self_args, _) = input.generics.split_for_impl();
     let where_clause = generic::where_clause(
@@ -230,7 +169,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
             }
         }
         Data::Enum(data) => {
-            let tag_ident = &ctx.idents.tag;
+            let tag_ident = quote!(#module::Tag);
             let items = data.variants.iter().enumerate().map(|(idx, var)| {
                 let ident = &var.ident;
                 let members = var.fields.iter().enumerate().map(|(i, f)| base::member(f, i));
@@ -276,7 +215,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     if let Data::Enum(data) = &input.data {
         for (i, var) in data.variants.iter().enumerate() {
             let var_ident = &var.ident;
-            let var_init_ident = variant_ident(init_ident, var_ident);
+            let var_init_ident = quote!(#module::init::#var_ident);
 
             let params = fields_params(&var.fields, "");
             let args = make_args(params.iter());
@@ -402,7 +341,8 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
 
 pub fn impl_default(ctx: &Context, input: &DeriveInput) -> TokenStream {
     let self_ident = &input.ident;
-    let init_ident = &ctx.idents.init;
+    let module = &ctx.module;
+    let init_ident = quote!(#module::Init);
 
     let (self_params, self_args, where_clause) = input.generics.split_for_impl();
 
@@ -434,7 +374,8 @@ pub fn impl_default(ctx: &Context, input: &DeriveInput) -> TokenStream {
         }
         Data::Enum(data) => {
             let default_variant = &data.variants[ctx.default_variant.unwrap()];
-            let ty = variant_ident(init_ident, &default_variant.ident);
+            let variant = &default_variant.ident;
+            let ty = quote!(#module::init::#variant);
             let ty_args = default_variant.fields.iter().fold(quote! {}, |a, f| {
                 let ty = &f.ty;
                 quote! { #a <#ty as ::flatty::FlatDefault>::DefaultEmplacer, }

@@ -3,12 +3,12 @@ mod info;
 mod items;
 mod utils;
 
-use context::{AssocIdents, Context, EnumRepr};
+use context::{Context, EnumRepr};
 use info::Info;
 
 use proc_macro::TokenStream;
 use proc_macro2::Span;
-use quote::{format_ident, quote};
+use quote::quote;
 use syn::{ext::IdentExt, parse_macro_input, Attribute, Data, DeriveInput, Error, Ident};
 
 // The generated validators and pointer casts rely on the exact definition seen
@@ -101,11 +101,11 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
 
 /// Attribute macro that creates a flat type from `struct` or `enum` declaration.
 ///
-/// Every type `T` gets a `TInit` emplacer that accepts one emplacer per field.
-/// For sized types, use `FlatLayout::from_init`. Enums provide `TInitVariant` for each
-/// variant, plus `tag()`, `as_ref()` and `as_mut()`. Payload views are enums
-/// of field references. For fieldless enums, `TRef` and `TMut` alias `T` and
-/// the view methods borrow the enum directly.
+/// A type named `Packet` gets a `packet` module with the same visibility.
+/// Each field of `packet::Init` accepts its own emplacer. Sized types support
+/// `FlatLayout::from_init`. Enums also provide `packet::init::Variant` for
+/// each variant and implement `FlatEnum` with `tag()`, `view()` and `view_mut()`.
+/// Use `packet::Tag`, `packet::Ref` and `packet::Mut` to match their results.
 ///
 /// # Usage examples
 ///
@@ -123,6 +123,7 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
 ///
 /// # Arguments
 ///
+/// + `module = "name"` overrides the default snake_case helper module name.
 /// + `sized: bool`, optional, `true` by default. Whether structure is sized or not.
 /// + `tag_type: str`, for `enum` declaration only, optional, `"u8"` by default.
 ///   The type used for enum variant index. Possible values: `"u8"`, `"u16"`, `"u32"`.
@@ -154,14 +155,8 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     utils::generic::resolve_self(&mut input);
     let ident = input.ident.clone();
     let mut ctx = Context {
+        module: info.module.clone().unwrap_or_else(|| context::module_name(&ident)),
         info,
-        idents: AssocIdents {
-            init: format_ident!("{ident}Init"),
-            tag: format_ident!("{ident}Tag"),
-            ref_: format_ident!("{ident}Ref"),
-            mut_: format_ident!("{ident}Mut"),
-            align_as: format_ident!("{ident}AlignAs"),
-        },
         enum_repr: None,
         default_variant: None,
     };
@@ -212,34 +207,37 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     }
 
     let derive_default = (ctx.info.sized && ctx.info.default && !sized_wire_enum).then(|| quote!(#[derive(Default)]));
-    let definition = match ctx.enum_repr {
-        None => quote! { #derive_default #[repr(C)] #input },
+    let (definition, storage) = match ctx.enum_repr {
+        None => (quote! { #derive_default #[repr(C)] #input }, quote! {}),
         Some(EnumRepr::Stored) if ctx.info.sized => items::sized_enum::struct_(&ctx, &input),
         Some(EnumRepr::Stored) => items::unsized_enum::struct_(&ctx, &input),
         Some(_) => {
             let tag = ctx.info.tag_type.as_ref().unwrap();
             let repr = if ctx.fieldless() { quote!(#tag) } else { quote!(C, #tag) };
-            quote! { #derive_default #[repr(#repr)] #input }
+            (quote! { #derive_default #[repr(#repr)] #input }, quote! {})
         }
     };
-    let views = ctx.enum_repr.map(|_| {
+    let module = &ctx.module;
+    let vis = &input.vis;
+    let enum_items = ctx.enum_repr.map(|_| {
         let tag = items::tag::struct_(&ctx, &input);
-        let tag_impl = items::tag::impl_(&ctx, &input);
-        let view_attrs = derives.view_attrs();
-        let ref_struct = items::enum_::ref_struct(&ctx, &input);
-        let mut_struct = items::enum_::mut_struct(&ctx, &input);
-        let ref_impl = items::enum_::ref_impl(&ctx, &input);
-        let mut_impl = items::enum_::mut_impl(&ctx, &input);
-        quote! { #tag #tag_impl #view_attrs #ref_struct #mut_struct #ref_impl #mut_impl }
+        let views = items::enum_::views(&ctx, &input, &derives);
+        quote! { #tag #views }
     });
-    let init_struct = items::init::struct_(&ctx, &input);
+    let enum_impl = ctx.enum_repr.map(|_| items::enum_::impl_(&ctx, &input));
+    let init_struct = items::init::struct_(&input);
     let init_impl = items::init::impl_(&ctx, &input);
     let wire_traits = sized_wire_enum.then(|| items::wire_value::impls(&ctx, &input, &derives));
     let unsized_layout = (!ctx.info.sized).then(|| {
         let align = items::align_as::struct_(&ctx, &input);
         let base = items::base::impl_(&ctx, &input);
         let default = ctx.info.default.then(|| items::init::impl_default(&ctx, &input));
-        quote! { #align #base #default }
+        // The layout helper may contain private field types. Keep those
+        // inside its definition, outside the public associated type arguments.
+        quote! {
+            const _: () = { #align #base };
+            #default
+        }
     });
     let base_self_impl = items::base::self_impl(&ctx, &input);
     let cast_impl = items::cast::impl_(&ctx, &input);
@@ -254,8 +252,12 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
     TokenStream::from(quote! {
         #definition
         #proof
-        #views
-        #init_struct
+        #vis mod #module {
+            #storage
+            #enum_items
+            #init_struct
+        }
+        #enum_impl
         #init_impl
         #wire_traits
         #unsized_layout

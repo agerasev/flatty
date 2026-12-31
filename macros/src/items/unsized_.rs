@@ -1,13 +1,11 @@
-use crate::Context;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput};
 
 /// Provide the alignment type and reconstruct the metadata of the unsized tail.
 /// FlatLayout computes the reverse conversion from Rust's own layout.
-pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
-    let align_as_ident = &ctx.idents.align_as;
-    let (_, generic_args, _) = input.generics.split_for_impl();
+pub fn impl_(input: &DeriveInput) -> TokenStream {
+    let (_, args, _) = input.generics.split_for_impl();
     let body = match &input.data {
         Data::Struct(data) => {
             let last_ty = &data.fields.iter().next_back().unwrap().ty;
@@ -26,7 +24,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
         Data::Union(_) => unreachable!(),
     };
     quote! {
-        type AlignAs = #align_as_ident #generic_args;
+        type AlignAs = __FlattyAlignAs #args;
 
         unsafe fn ptr_from_bytes(__flatty_bytes: *mut [::core::primitive::u8]) -> *mut Self {
             let len = ::flatty::utils::floor_mul(__flatty_bytes.len(), <Self as ::flatty::traits::FlatLayout>::ALIGN);

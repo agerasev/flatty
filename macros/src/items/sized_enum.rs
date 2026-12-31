@@ -7,15 +7,15 @@ use syn::{Data, DeriveInput};
 /// generic enums. Every Wire field is byte-aligned and padding-free, so a
 /// largest variant covers the entire union. MaybeUninit preserves all these
 /// bytes on moves without requiring any particular variant to be valid.
-pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
+pub fn struct_(ctx: &Context, input: &DeriveInput) -> (TokenStream, TokenStream) {
     let Data::Enum(data) = &input.data else { unreachable!() };
     let attrs = &input.attrs;
     let vis = &input.vis;
     let ident = &input.ident;
     let params = &input.generics.params;
     let where_clause = &input.generics.where_clause;
-    let tag = &ctx.idents.tag;
-    let storage = format_ident!("__flatty_storage_{ident}");
+    let module = &ctx.module;
+    let tag = quote!(#module::Tag);
 
     // Keep user field types in the declaring module so their paths and
     // generic arguments resolve in the same scope as the original enum.
@@ -36,29 +36,29 @@ pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
         layouts.extend(quote! {
             #[repr(C)]
             #[derive(Clone, Copy)]
-            pub(super) struct #layout<#(#fields),*>(#(#fields),*);
+            pub(in super::super) struct #layout<#(#fields),*>(#(#fields),*);
         });
-        payloads.push(quote! { #storage::#layout<#(#types),*> });
+        payloads.push(quote! { #module::storage::#layout<#(#types),*> });
     }
 
     // The parent can replace the wrapper's storage as a whole, but must
     // never be able to swap just the tag or payload in safe code.
-    quote! {
-        #[allow(non_snake_case, dead_code)]
-        mod #storage {
+    let storage = quote! {
+        #[allow(dead_code)]
+        pub(super) mod storage {
             use ::core::{mem::{size_of, ManuallyDrop, MaybeUninit}, primitive::u8, slice};
 
             #layouts
 
             #[repr(C)]
             #[derive(Clone, Copy)]
-            pub(super) union Payload<#(#variants),*> {
+            pub(in super::super) union Payload<#(#variants),*> {
                 #(#members: ManuallyDrop<#variants>,)*
             }
 
             #[repr(C)]
             #[derive(Copy)]
-            pub(super) struct Storage<Tag, Data> {
+            pub(in super::super) struct Storage<Tag, Data> {
                 tag: Tag,
                 data: MaybeUninit<Data>,
             }
@@ -72,24 +72,26 @@ pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
             }
 
             impl<Tag: Copy, Data> Storage<Tag, Data> {
-                pub(super) fn tag(&self) -> Tag {
+                pub(in super::super) fn tag(&self) -> Tag {
                     self.tag
                 }
 
-                pub(super) fn data(&self) -> &[MaybeUninit<u8>] {
+                pub(in super::super) fn data(&self) -> &[MaybeUninit<u8>] {
                     unsafe { slice::from_raw_parts(self.data.as_ptr().cast(), size_of::<Data>()) }
                 }
 
-                pub(super) unsafe fn data_mut(&mut self) -> &mut [MaybeUninit<u8>] {
+                pub(in super::super) unsafe fn data_mut(&mut self) -> &mut [MaybeUninit<u8>] {
                     unsafe { slice::from_raw_parts_mut(self.data.as_mut_ptr().cast(), size_of::<Data>()) }
                 }
             }
         }
-
+    };
+    let definition = quote! {
         #(#attrs)*
         #[repr(transparent)]
         #vis struct #ident<#params> #where_clause {
-            storage: #storage::Storage<#tag, #storage::Payload<#(#payloads),*>>,
+            storage: #module::storage::Storage<#tag, #module::storage::Payload<#(#payloads),*>>,
         }
-    }
+    };
+    (definition, storage)
 }

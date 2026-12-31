@@ -12,7 +12,13 @@ enum UnsizedEnum {
     },
 }
 
-generate_tests!();
+// Run the same tests against the handwritten implementation.
+use unsized_enum::{
+    init::{B as UnsizedEnumInitB, C as UnsizedEnumInitC},
+    Mut as UnsizedEnumMut, Ref as UnsizedEnumRef, Tag as UnsizedEnumTag,
+};
+
+generate_tests!(view, view_mut);
 
 #[test]
 fn nested_emplacement_and_validation_report_the_same_byte() {
@@ -40,9 +46,9 @@ fn nested_emplacement_and_validation_report_the_same_byte() {
     assert_eq!(validation.pos, len - 1);
 
     let mut storage = Aligned::new(bytes.len(), Packet::ALIGN);
-    let init = PacketInitData {
+    let init = packet::init::Data {
         code: 9u8,
-        payload: PayloadInit {
+        payload: payload::Init {
             number: 0u16,
             flags: from_fn::<FlatVec<Bool, u8>>(|bytes| {
                 bytes.copy_from_slice(&[1, 2]);

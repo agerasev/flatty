@@ -1,5 +1,8 @@
 macro_rules! generate_tests {
     () => {
+        generate_tests!(as_ref, as_mut);
+    };
+    ($view:ident, $view_mut:ident) => {
         mod tests {
             use super::{UnsizedEnum, UnsizedEnumInitB, UnsizedEnumInitC, UnsizedEnumMut, UnsizedEnumRef, UnsizedEnumTag};
             use core::mem::{align_of_val, size_of_val};
@@ -16,7 +19,7 @@ macro_rules! generate_tests {
                 let ue = UnsizedEnum::default_in_place(&mut mem).unwrap();
                 assert_eq!(ue.size(), 4);
 
-                match ue.as_ref() {
+                match ue.$view() {
                     UnsizedEnumRef::A => (),
                     _ => panic!(),
                 }
@@ -30,7 +33,7 @@ macro_rules! generate_tests {
                 let ue = UnsizedEnum::new_in_place(&mut mem, UnsizedEnumInitB(0xab, 0xcdef)).unwrap();
                 assert_eq!(ue.size(), 8);
 
-                match ue.as_ref() {
+                match ue.$view() {
                     UnsizedEnumRef::B(x, y) => {
                         assert_eq!(*x, 0xab);
                         assert_eq!(*y, 0xcdef);
@@ -56,7 +59,7 @@ macro_rules! generate_tests {
                 .unwrap();
                 assert_eq!(ue.size(), 16);
 
-                match ue.as_mut() {
+                match ue.$view_mut() {
                     UnsizedEnumMut::C { offset, bytes } => {
                         assert_eq!(*offset, 0x12345678);
                         assert_eq!(bytes.len(), 4);
@@ -152,7 +155,7 @@ macro_rules! generate_tests {
                     },
                 )
                 .unwrap();
-                if let UnsizedEnumMut::C { offset: _, bytes } = ue.as_mut() {
+                if let UnsizedEnumMut::C { offset: _, bytes } = ue.$view_mut() {
                     for i in 0.. {
                         if bytes.push(i).is_err() {
                             break;

@@ -1,7 +1,12 @@
-use crate::{items::base, Context};
+use crate::{
+    context::in_child,
+    items::{base, wire_value::Derives},
+    utils::generic,
+    Context,
+};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Data, DataEnum, DeriveInput, Field, Fields, Ident};
+use syn::{Data, DataEnum, DeriveInput, Fields, Ident};
 
 pub fn is_c_like(input: &DeriveInput) -> bool {
     if let Data::Enum(data) = &input.data {
@@ -36,76 +41,62 @@ pub fn matching_fields(data: &DataEnum) -> Option<TokenStream> {
     Some(quote! { #(#patterns)|* })
 }
 
-fn gen_ref_struct(ctx: &Context, input: &DeriveInput, mutable: bool, ref_ident: &Ident) -> TokenStream {
+/// Parameterize views by the borrowed fields. The concrete types are supplied
+/// by FlatEnum in the declaring scope, including for function-local items.
+pub fn views(ctx: &Context, input: &DeriveInput, derives: &Derives) -> TokenStream {
+    let vis = in_child(&input.vis);
     if ctx.fieldless() {
-        // There are no fields to project. Borrow the original enum directly.
-        let vis = &input.vis;
-        let ident = &input.ident;
+        // The module cannot name a function-local enum via super::.
         let (params, args, _) = input.generics.split_for_impl();
-        return quote! { #vis type #ref_ident #params = #ident #args; };
-    }
-    let mut_ = if mutable { Some(quote! { mut }) } else { None };
-    let map_field = |field: &Field| {
-        let ty = &field.ty;
-        let prefix = match &field.ident {
-            Some(ident) => quote! { #ident: },
-            None => quote! {},
+        return quote! {
+            #[doc(hidden)]
+            #vis trait Fieldless #params { type Enum; }
+            #vis type Ref #params = <Tag as Fieldless #args>::Enum;
+            #vis type Mut #params = Ref #args;
         };
-        quote! { #prefix &'__flatty_a #mut_ #ty }
-    };
-
-    let vis = &input.vis;
-
-    let generic_params = &input.generics.params;
-    let where_clause = &input.generics.where_clause;
-
-    let variants = if let Data::Enum(data) = &input.data {
-        data.variants.iter().fold(quote! {}, |accum, var| {
-            let var_ident = &var.ident;
-            let contents = var.fields.iter().fold(quote! {}, |a, f| {
-                let item = map_field(f);
-                quote! { #a #item, }
-            });
-            let fields = match &var.fields {
-                Fields::Unit => quote! {},
-                Fields::Named(..) => quote! { { #contents } },
-                Fields::Unnamed(..) => quote! { (#contents) },
-            };
-            quote! {
-                #accum
-                #var_ident #fields,
-            }
-        })
-    } else {
-        unreachable!();
-    };
-
-    quote! {
-        #[allow(dead_code)]
-        #vis enum #ref_ident<'__flatty_a, #generic_params>
-        #where_clause
-        {
-            #variants
-        }
     }
+    let Data::Enum(data) = &input.data else { unreachable!() };
+    let make = |name: Ident, mutable: bool| {
+        let mut_ = mutable.then(|| quote!(mut));
+        let mut params = Vec::new();
+        let variants = data
+            .variants
+            .iter()
+            .map(|variant| {
+                let var = &variant.ident;
+                let fields = variant.fields.iter().map(|field| {
+                    let param = format_ident!("F{}", params.len());
+                    let label = field.ident.as_ref().map(|ident| quote!(#ident:));
+                    let ty = quote!(#label &'a #mut_ #param);
+                    params.push(param);
+                    ty
+                });
+                match variant.fields {
+                    Fields::Unit => quote!(#var),
+                    Fields::Named(_) => quote!(#var { #(#fields),* }),
+                    Fields::Unnamed(_) => quote!(#var( #(#fields),* )),
+                }
+            })
+            .collect::<Vec<_>>();
+        quote! {
+            #[allow(dead_code)]
+            #vis enum #name<'a, #(#params: ?::core::marker::Sized),*> {
+                #(#variants),*
+            }
+        }
+    };
+    let attrs = derives.view_attrs();
+    let shared = make(format_ident!("Ref"), false);
+    let exclusive = make(format_ident!("Mut"), true);
+    quote! { #attrs #shared #exclusive }
 }
 
-fn gen_ref_impl(ctx: &Context, input: &DeriveInput, mutable: bool, ref_ident: &Ident, method: Ident) -> TokenStream {
-    let self_ident = &input.ident;
-    let storage = format_ident!("__flatty_storage_{}", self_ident);
-    let mut_ = mutable.then(|| quote! { mut });
-    let tag = &ctx.idents.tag;
-    let (params, args, where_clause) = input.generics.split_for_impl();
+fn view_body(ctx: &Context, input: &DeriveInput, mutable: bool, ref_ident: Ident) -> TokenStream {
     if ctx.fieldless() {
-        return quote! {
-            impl #params #self_ident #args #where_clause {
-                pub fn #method(& #mut_ self) -> & #mut_ #ref_ident #args { self }
-            }
-        };
+        return quote!(self);
     }
-    let mut ref_generics = input.generics.clone();
-    ref_generics.params.insert(0, syn::parse_quote!('_));
-    let (_, ref_args, _) = ref_generics.split_for_impl();
+    let module = &ctx.module;
+    let tag = quote!(#module::Tag);
     let Data::Enum(data) = &input.data else { unreachable!() };
     let variants = data.variants.iter().enumerate().map(|(index, variant)| {
         let name = &variant.ident;
@@ -116,7 +107,7 @@ fn gen_ref_impl(ctx: &Context, input: &DeriveInput, mutable: bool, ref_ident: &I
                 quote! { #member: #binding }
             }).collect::<Vec<_>>();
             return quote! {
-                Self::#name { #(#fields,)* } => #ref_ident::#name { #(#fields,)* }
+                Self::#name { #(#fields,)* } => #module::#ref_ident::#name { #(#fields,)* }
             };
         }
         let layout = base::layout_ident(index);
@@ -125,11 +116,11 @@ fn gen_ref_impl(ctx: &Context, input: &DeriveInput, mutable: bool, ref_ident: &I
             quote! {}
         } else if mutable {
             quote! {
-                let data = unsafe { #storage::Storage::data_mut(&mut self.storage) };
+                let data = unsafe { #module::storage::Storage::data_mut(&mut self.storage) };
                 let [#(#parts),*] = ::flatty::utils::layout::Fields::split_mut(&Self::#layout, data);
             }
         } else {
-            quote! { let data = #storage::Storage::data(&self.storage); }
+            quote! { let data = #module::storage::Storage::data(&self.storage); }
         };
         let fields = variant.fields.iter().enumerate().map(|(i, field)| {
             let ty = &field.ty;
@@ -150,36 +141,65 @@ fn gen_ref_impl(ctx: &Context, input: &DeriveInput, mutable: bool, ref_ident: &I
         quote! {
             #tag::#name => {
                 #prepare
-                #ref_ident::#name #result
+                #module::#ref_ident::#name #result
             }
         }
     });
     let source = if ctx.stored() {
-        quote! { #storage::Storage::tag(&self.storage) }
+        quote! { #module::storage::Storage::tag(&self.storage) }
     } else {
         quote! { self }
     };
+    quote! { match #source { #(#variants),* } }
+}
+
+pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
+    let Data::Enum(data) = &input.data else { unreachable!() };
+    let name = &input.ident;
+    let module = &ctx.module;
+    let (params, args, _) = input.generics.split_for_impl();
+    let bounds = generic::where_clause(
+        input,
+        quote!(::flatty::Flat + ::core::marker::Sized),
+        (!ctx.info.sized).then(|| quote!(::flatty::Flat)),
+    );
+    let (aliases, shared, exclusive) = if ctx.fieldless() {
+        (
+            quote! { impl #params #module::Fieldless #args for #module::Tag #bounds { type Enum = #name #args; } },
+            quote!(&'__flatty_a Self),
+            quote!(&'__flatty_a mut Self),
+        )
+    } else {
+        let types = data
+            .variants
+            .iter()
+            .flat_map(|v| &v.fields)
+            .map(|field| &field.ty)
+            .collect::<Vec<_>>();
+        (
+            quote! {},
+            quote!(#module::Ref<'__flatty_a, #(#types),*>),
+            quote!(#module::Mut<'__flatty_a, #(#types),*>),
+        )
+    };
+    let tag = if ctx.stored() {
+        quote! { self.storage.tag() }
+    } else {
+        let variants = data.variants.iter().map(|v| &v.ident);
+        quote! { match self { #(Self::#variants { .. } => #module::Tag::#variants,)* } }
+    };
+    let view = view_body(ctx, input, false, format_ident!("Ref"));
+    let view_mut = view_body(ctx, input, true, format_ident!("Mut"));
     quote! {
-        impl #params #self_ident #args #where_clause {
-            pub fn #method(& #mut_ self) -> #ref_ident #ref_args {
-                match #source { #(#variants),* }
-            }
+        #aliases
+        impl #params ::flatty::FlatEnum for #name #args #bounds {
+            type Tag = #module::Tag;
+            type Ref<'__flatty_a> = #shared where Self: '__flatty_a;
+            type Mut<'__flatty_a> = #exclusive where Self: '__flatty_a;
+
+            fn tag(&self) -> <Self as ::flatty::FlatEnum>::Tag { #tag }
+            fn view(&self) -> <Self as ::flatty::FlatEnum>::Ref<'_> { #view }
+            fn view_mut(&mut self) -> <Self as ::flatty::FlatEnum>::Mut<'_> { #view_mut }
         }
     }
-}
-
-pub fn ref_struct(ctx: &Context, input: &DeriveInput) -> TokenStream {
-    gen_ref_struct(ctx, input, false, &ctx.idents.ref_)
-}
-
-pub fn ref_impl(ctx: &Context, input: &DeriveInput) -> TokenStream {
-    gen_ref_impl(ctx, input, false, &ctx.idents.ref_, format_ident!("as_ref"))
-}
-
-pub fn mut_struct(ctx: &Context, input: &DeriveInput) -> TokenStream {
-    gen_ref_struct(ctx, input, true, &ctx.idents.mut_)
-}
-
-pub fn mut_impl(ctx: &Context, input: &DeriveInput) -> TokenStream {
-    gen_ref_impl(ctx, input, true, &ctx.idents.mut_, format_ident!("as_mut"))
 }

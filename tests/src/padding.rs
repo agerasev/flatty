@@ -185,11 +185,11 @@ fn padded_enum_initializers_work_in_both_directions_of_nesting() {
     let mut storage = Aligned::new(size_of::<Packet>(), Packet::ALIGN);
     let packet = Packet::new_in_place(
         &mut storage,
-        PacketInit {
+        packet::Init {
             code: 7u8,
-            event: EventInitItem {
+            event: event::init::Item {
                 index: 1u8,
-                value: PaddedInit {
+                value: padded::Init {
                     first: Bool::True,
                     n: 64u16,
                     last: Bool::False,
@@ -198,19 +198,19 @@ fn padded_enum_initializers_work_in_both_directions_of_nesting() {
         },
     )
     .unwrap();
-    assert_eq!(packet.event.tag(), EventTag::Item);
-    let EventMut::Item { index, value } = packet.event.as_mut() else {
+    assert_eq!(packet.event.tag(), event::Tag::Item);
+    let event::Mut::Item { index, value } = packet.event.view_mut() else {
         panic!()
     };
     *index += 1;
     value.n += 1;
-    assert!(matches!(packet.event.as_ref(), EventRef::Item { index: 2, value } if value.n == 65));
+    assert!(matches!(packet.event.view(), event::Ref::Item { index: 2, value } if value.n == 65));
     // SAFETY: successful emplacement initializes the tag and all active fields.
     unsafe { Packet::validate_uninit(&storage) }.unwrap();
 
-    let event = Event::<Padded>::from_init(EventInitEmpty).unwrap();
+    let event = Event::<Padded>::from_init(event::init::Empty).unwrap();
     assert!(matches!(event, Event::Empty));
-    let event = Event::<Padded>::from_init(EventInitFlag(from_fn::<Bool>(|bytes| {
+    let event = Event::<Padded>::from_init(event::init::Flag(from_fn::<Bool>(|bytes| {
         bytes[0] = 1;
         Ok(())
     })))

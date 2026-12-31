@@ -1,6 +1,6 @@
 use super::common::*;
 use crate::{Receiver, RecvError, Sender};
-use flatty::{vec::FromIterator, wire::le::I32};
+use flatty::{vec::FromIterator, wire::le::I32, FlatEnum};
 use ringbuf_blocking::{traits::*, BlockingHeapRb};
 use std::thread::spawn;
 
@@ -43,7 +43,7 @@ fn unique() {
             sender
                 .alloc()
                 .unwrap()
-                .new_in_place(TestMsgInitB(I32::from(123456)))
+                .new_in_place(test_msg::init::B(I32::from(123456)))
                 .unwrap()
                 .send()
                 .unwrap();
@@ -51,7 +51,7 @@ fn unique() {
             sender
                 .alloc()
                 .unwrap()
-                .new_in_place(TestMsgInitC(FromIterator((0..7).map(I32::from))))
+                .new_in_place(test_msg::init::C(FromIterator((0..7).map(I32::from))))
                 .unwrap()
                 .send()
                 .unwrap();
@@ -59,18 +59,18 @@ fn unique() {
         spawn(move || {
             let mut receiver = Receiver::<TestMsg, _>::io(cons, MAX_SIZE);
 
-            match receiver.recv().unwrap().as_ref() {
-                TestMsgRef::A => (),
+            match receiver.recv().unwrap().view() {
+                test_msg::Ref::A => (),
                 _ => panic!(),
             }
 
-            match receiver.recv().unwrap().as_ref() {
-                TestMsgRef::B(x) => assert_eq!(i32::from(*x), 123456),
+            match receiver.recv().unwrap().view() {
+                test_msg::Ref::B(x) => assert_eq!(i32::from(*x), 123456),
                 _ => panic!(),
             }
 
-            match receiver.recv().unwrap().as_ref() {
-                TestMsgRef::C(v) => {
+            match receiver.recv().unwrap().view() {
+                test_msg::Ref::C(v) => {
                     assert!(v.iter().copied().map(i32::from).eq(0..7));
                 }
                 _ => panic!(),

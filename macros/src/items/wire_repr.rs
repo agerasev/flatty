@@ -27,7 +27,7 @@ pub fn generate(input: &DeriveInput, wire: &Ident) -> TokenStream {
 
     let mut encode = TokenStream::new();
     let mut decode = TokenStream::new();
-    let view = format_ident!("{wire}Ref");
+    let module = crate::context::module_name(wire);
     let fieldless = is_c_like(input);
     for variant in &data.variants {
         let name = &variant.ident;
@@ -36,7 +36,7 @@ pub fn generate(input: &DeriveInput, wire: &Ident) -> TokenStream {
             decode.extend(quote! { #wire::#name {} => Self::#name {}, });
             continue;
         }
-        let init = format_ident!("{wire}Init{name}");
+        let init = quote!(#module::init::#name);
         let fields = variant
             .fields
             .iter()
@@ -49,10 +49,14 @@ pub fn generate(input: &DeriveInput, wire: &Ident) -> TokenStream {
                 <Self as ::flatty::FlatLayout>::from_init(#init { #(#fields: #values,)* }).expect("sized fields fit in their variant"),
         });
         decode.extend(quote! {
-            #view::#name { #(#fields: #values,)* } => Self::#name { #(#fields: *#values,)* },
+            #module::Ref::#name { #(#fields: #values,)* } => Self::#name { #(#fields: *#values,)* },
         });
     }
-    let borrow = (!fieldless).then(|| quote!(.as_ref()));
+    let value = if fieldless {
+        quote!(value)
+    } else {
+        quote!(::flatty::FlatEnum::view(&value))
+    };
     let (params, args, bounds) = companion.generics.split_for_impl();
     quote! {
         #[doc = concat!("Fixed-width wire representation of [`", stringify!(#native), "`].")]
@@ -67,7 +71,7 @@ pub fn generate(input: &DeriveInput, wire: &Ident) -> TokenStream {
         }
         impl #params ::core::convert::From<#wire #args> for #native #args #bounds {
             fn from(value: #wire #args) -> Self {
-                match value #borrow { #decode }
+                match #value { #decode }
             }
         }
     }

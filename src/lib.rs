@@ -116,29 +116,46 @@
 //!
 //! # Initializers and enum views
 //!
-//! Every [`flat`] struct and enum gets an `Init` type. Each field takes
-//! an [`Emplacer`], which can be a sized flat value or another initializer.
+//! Each [`flat`] struct or enum gets a snake_case module with the same
+//! visibility as the type. Use `#[flat(module = "my_report")]` to override
+//! its name. Each field of the module's `Init` type takes an [`Emplacer`],
+//! which can be a sized flat value or another initializer.
 //! For sized types, [`FlatLayout::from_init`] returns an owned value.
 //! The same initializer works with [`FlatLayout::new_in_place`].
 //!
 //! ```
-//! use flatty::{flat, FlatLayout};
+//! use flatty::{flat, FlatEnum, FlatLayout};
 //! #[flat]
 //! enum Status { Idle, Ready(u32) }
 //! #[flat]
 //! struct Report { id: u8, status: Status }
 //!
-//! let mut report = Report::from_init(ReportInit { id: 1u8, status: StatusInitReady(42u32) }).unwrap();
-//! if let StatusMut::Ready(value) = report.status.as_mut() {
+//! let mut report = Report::from_init(report::Init {
+//!     id: 1u8,
+//!     status: status::init::Ready(42u32),
+//! }).unwrap();
+//! assert_eq!(report.status.tag(), status::Tag::Ready);
+//! if let status::Mut::Ready(value) = report.status.view_mut() {
 //!     *value += 1;
 //! }
-//! assert!(matches!(report.status, Status::Ready(43)));
+//! let view: <Status as FlatEnum>::Ref<'_> = report.status.view();
+//! assert!(matches!(view, status::Ref::Ready(43)));
 //! ```
 //!
-//! All flat enums provide `tag()`, `as_ref()` and `as_mut()`. A payload
-//! enum returns views of its fields such as `StatusRef<'_>` and `StatusMut<'_>`.
-//! For a fieldless enum the view types alias the enum and the methods
-//! return shared and mutable references to it.
+//! For any `E: FlatEnum`, [`FlatEnum::tag`] returns `E::Tag`, [`FlatEnum::view`]
+//! returns `E::Ref<'_>` and [`FlatEnum::view_mut`] returns `E::Mut<'_>`.
+//! Payload views contain references to the active variant's fields.
+//! For a fieldless enum the view methods borrow the enum directly.
+//!
+//! Initializer fields keep the visibility of the original struct fields.
+//!
+//! ```compile_fail,E0451
+//! mod protocol {
+//!     #[flatty::flat]
+//!     pub struct Header { pub kind: u8, reserved: u8 }
+//! }
+//! let _ = protocol::header::Init { kind: 1u8, reserved: 0u8 };
+//! ```
 //!
 //! Generated initializers still require [`AsBytes`] to write into `&mut [u8]`.
 //!
@@ -146,7 +163,7 @@
 //! use flatty::{flat, Emplacer};
 //! #[flat]
 //! enum Status { Idle, Ready(u32) }
-//! StatusInitIdle.emplace_bytes(&mut [0u8; 8]).unwrap();
+//! status::init::Idle.emplace_bytes(&mut [0u8; 8]).unwrap();
 //! ```
 //!
 //! # Fixed-width wire enums
@@ -165,11 +182,11 @@
 //! type Frame = Message<[u8; 3]>;
 //! let mut buf = [1, 2, 3, 4];
 //! let msg = Frame::from_mut_bytes(&mut buf).unwrap();
-//! if let MessageMut::Value(data) = msg.as_mut() {
+//! if let message::Mut::Value(data) = msg.view_mut() {
 //!     data[1] = 7;
 //! }
 //! assert_eq!(msg.as_bytes(), [1, 2, 7, 4]);
-//! *msg = Frame::from_init(MessageInitEmpty).unwrap();
+//! *msg = Frame::from_init(message::init::Empty).unwrap();
 //! assert_eq!(buf, [0; 4]);
 //! ```
 //!
@@ -189,8 +206,8 @@
 //! use flatty::FlatLayout;
 //! #[flatty::flat(wire = true)]
 //! enum Message { Empty, Value(u8) }
-//! let mut msg = Message::from_init(MessageInitEmpty).unwrap();
-//! msg.storage.tag = MessageTag::Value;
+//! let mut msg = Message::from_init(message::init::Empty).unwrap();
+//! msg.storage.tag = message::Tag::Value;
 //! ```
 //!
 //! To keep native constructors and patterns, `wire_repr` can generate a
@@ -285,9 +302,8 @@
 //!
 //! ## Unsized enum
 //!
-//! Rust doesn't support [DST](https://doc.rust-lang.org/reference/dynamically-sized-types.html) enums yet so for now enum declaration is translated to unsized structure.
-//!
-//! But it has `as_ref`/`as_mut` methods that returns a native enum that contains references to original enum fields.
+//! The macro represents an unsized enum as an unsized struct implementing
+//! [`FlatEnum`]. Use `view()` and `view_mut()` to match on the active variant.
 //!
 //! ```rust
 //! #[flatty::flat(sized = false)]
@@ -303,7 +319,7 @@
 pub use flatty_base::{
     emplacer::{self, Emplacer},
     error::{self, Error},
-    traits::{AsBytes, Flat, FlatDefault, FlatLayout, FlatValidate, Portable, Unaligned, Wire},
+    traits::{AsBytes, Flat, FlatDefault, FlatEnum, FlatLayout, FlatValidate, Portable, Unaligned, Wire},
     utils,
 };
 #[cfg(feature = "alloc")]

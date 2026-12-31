@@ -51,7 +51,8 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
         }
         Data::Enum(_) if ctx.fieldless() => tag::validate_code(ctx, input, &quote! { __flatty_bytes }),
         Data::Enum(data) => {
-            let tag = &ctx.idents.tag;
+            let module = &ctx.module;
+            let tag = quote!(#module::Tag);
             let variants = data.variants.iter().enumerate().map(|(i, variant)| {
                 let name = &variant.ident;
                 let layout = base::layout_ident(i);

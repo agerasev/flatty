@@ -60,7 +60,7 @@ assert_eq!(header.as_bytes(), &[1, 42, 0]);
 
 ### Dynamically sized types
 
-The last field of a `#[flat(sized = false)]` struct can be [dynamically sized](https://doc.rust-lang.org/reference/dynamically-sized-types.html), such as a `FlatVec`. For an unsized enum, the macro generates a struct with `as_ref()` and `as_mut()` methods. They return enums containing references to the active variant's fields.
+The last field of a `#[flat(sized = false)]` struct can be [dynamically sized](https://doc.rust-lang.org/reference/dynamically-sized-types.html), such as a `FlatVec`. For an unsized enum, the macro generates a struct that implements `FlatEnum`. Its `view()` and `view_mut()` methods borrow the active variant's fields.
 
 Use `FlatVec<T, L>` for fixed-size elements and `FlexVec<T, L>` for variable-size elements. The length or offset type `L` determines which lengths fit in the header. For repeated appends, keep a `FlexVec::appender()` so each push can start at the previous item.
 
@@ -68,10 +68,12 @@ Use `FlatVec<T, L>` for fixed-size elements and `FlexVec<T, L>` for variable-siz
 
 An emplacer initializes a value directly in the supplied storage. A sized flat value is its own emplacer. An emplacer for a dynamically sized type uses the buffer length to determine how much storage is available.
 
-Every `#[flat]` struct and enum gets a matching `Init` type. Each field accepts an emplacer, so you can mix ordinary values and nested initializers. For enums, a variant-specific initializer such as `StatusInitReady` lets you omit the types of the other variants' fields. Use `FlatLayout::from_init` to build an owned value of any sized flat type.
+Every `#[flat]` struct and enum gets a snake_case module with the same visibility as the type. For example, `Report` gets `report::Init`. If that module name is taken, use `#[flat(module = "my_report")]`.
+
+Each field accepts an emplacer, so you can mix ordinary values and nested initializers. For enums, `status::init::Ready` lets you omit the types of the other variants' fields. Use `FlatLayout::from_init` to build an owned value of any sized flat type.
 
 ```rust
-use flatty::{flat, FlatLayout};
+use flatty::{flat, FlatEnum, FlatLayout};
 
 #[flat]
 enum Status { Idle, Ready(u32) }
@@ -79,11 +81,15 @@ enum Status { Idle, Ready(u32) }
 #[flat]
 struct Report { id: u8, status: Status }
 
-let report = Report::from_init(ReportInit { id: 1u8, status: StatusInitReady(42u32) }).unwrap();
-assert!(matches!(report.status, Status::Ready(42)));
+let report = Report::from_init(report::Init {
+    id: 1u8,
+    status: status::init::Ready(42u32),
+}).unwrap();
+assert_eq!(report.status.tag(), status::Tag::Ready);
+assert!(matches!(report.status.view(), status::Ref::Ready(42)));
 ```
 
-Every flat enum has `tag()`, `as_ref()` and `as_mut()`. For a payload enum the views are enums of field references, such as `StatusRef<'_>` and `StatusMut<'_>`. For a fieldless enum the view types alias the enum itself and the methods borrow it directly.
+For any `E: FlatEnum`, `tag()`, `view()` and `view_mut()` return `E::Tag`, `E::Ref<'_>` and `E::Mut<'_>`. Payload views contain field references. For a fieldless enum the methods borrow the enum directly.
 
 Use `new_in_place` or `default_in_place` with `&mut [MaybeUninit<u8>]`. With the `alloc` feature, `Aligned::new(size, align)` provides such storage. Use `Aligned::zeroed` or `Aligned::from_slice` when you need an initialized buffer instead.
 
@@ -128,12 +134,12 @@ enum Command<T> {
 }
 
 type Frame = Command<[u8; 4]>;
-let mut frame = Frame::from_init(CommandInitSet([1u8, 2, 3, 4])).unwrap();
-if let CommandMut::Set(value) = frame.as_mut() {
+let mut frame = Frame::from_init(command::init::Set([1u8, 2, 3, 4])).unwrap();
+if let command::Mut::Set(value) = frame.view_mut() {
     value[0] = 7;
 }
 assert_eq!(frame.as_bytes(), [1, 7, 2, 3, 4]);
-frame = Frame::from_init(CommandInitStop).unwrap();
+frame = Frame::from_init(command::init::Stop).unwrap();
 assert_eq!(frame.as_bytes(), [0; 5]);
 ```
 
@@ -155,7 +161,10 @@ The stream adapters enforce `max_msg_len` and distinguish a clean end of stream 
 
 | Previous API | Current API |
 | --- | --- |
-| Handwritten constructors or helpers on `#[flat]` types | Replace generated `Type::new(init)` calls with `Type::from_init(init)` and import `FlatLayout`. Handwritten `new` methods are supported. Check for name conflicts with `TypeInit`. Enums also generate `TypeInitVariant`, `TypeTag`, `TypeRef`, `TypeMut`, `tag`, `as_ref` and `as_mut`. |
+| `Message::new(init)` | Import `FlatLayout` and call `Message::from_init(init)`. |
+| `MessageInit`, `MessageInitSet`, `message_init::Set` | Use `message::Init` or the variant initializer `message::init::Set`. |
+| `MessageTag`, `MessageRef`, `MessageMut` | Match on `message::Tag`, `message::Ref`, `message::Mut`. For explicit view types use `<Message as FlatEnum>::Ref<'_>` or `<Message as FlatEnum>::Mut<'_>`. |
+| Enum `tag()`, `as_ref()`, `as_mut()` | Import `FlatEnum` and call `tag()`, `view()`, `view_mut()`. |
 | `flatty-portable`, `flatty::portable` | `flatty-wire`, `flatty::wire` |
 | `#[flat(portable = true)]` | Use `#[flat(wire = true)]` for all three guarantees. The `portable` option now requests platform independence alone. |
 | `FlatBase`, `FlatUnsized` | `FlatLayout` covers both sized and dynamically sized representations. Sized `Flat` types get the implementation automatically. |
