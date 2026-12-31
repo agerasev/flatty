@@ -149,7 +149,11 @@ fn generate(
     }
 }
 
-/// Generate a separate wire representation. Re-exported by `flatty-repr`.
+/// Derive `flatty_repr::WireRepr` using each field's own representation.
+///
+/// The generated companion is named `Wire` followed by the type name.
+/// Use `#[wire(name = "Packet")]` to override it. Use `#[wire(identity)]`
+/// on an existing sized `Wire` type to make it its own representation.
 #[proc_macro_derive(WireRepr, attributes(wire))]
 pub fn wire_repr(item: TokenStream) -> TokenStream {
     items::wire_repr::generate(parse_macro_input!(item as DeriveInput))

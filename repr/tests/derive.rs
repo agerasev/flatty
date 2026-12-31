@@ -144,3 +144,29 @@ fn generated_conversions_use_the_field_trait_without_requiring_from() {
     assert_eq!(wire.used_bytes(), [0, 0x0f]);
     assert!(matches!(Choice::from(wire), Choice::A(Inverted(0xf0))));
 }
+
+#[test]
+fn nested_wire_companion_keeps_inactive_payload_bytes() {
+    let mut frame = [0xa5; 16];
+    // A little-endian envelope ID followed by an Idle tag and nonzero reserve.
+    frame[..3].copy_from_slice(&[7, 0, 0]);
+    let packet = *Packet::from_bytes_exact(&frame[2..]).unwrap();
+    let identity: Packet = packet.into_wire();
+    let Envelope(_, [decoded]) = round_trip(Envelope(7, [identity]), &frame);
+    assert_eq!(decoded.as_bytes(), &frame[2..]);
+    assert_eq!(Message::from(decoded), Message::Idle);
+}
+
+#[test]
+fn custom_generic_wire_type_can_represent_itself() {
+    #[flatty::flat(wire = true)]
+    #[derive(flatty_repr::WireRepr, Clone, Copy)]
+    #[wire(identity)]
+    struct Passthrough<T: Wire>(T);
+
+    let word = be::U16::from(0x1234);
+    let value = Passthrough(word);
+    let _: Passthrough<be::U16> = value.into_wire();
+    let Envelope(_, [Passthrough(decoded)]) = round_trip(Envelope(7, [value]), &[7, 0, 0x12, 0x34]);
+    assert_eq!(decoded, word);
+}

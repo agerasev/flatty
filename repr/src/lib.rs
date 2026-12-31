@@ -76,6 +76,43 @@
 //! #[derive(flatty_repr::WireRepr)]
 //! struct Reading(#[wire(big_endian)] u16);
 //! ```
+//!
+//! # Using a wire type directly
+//!
+//! Generated companions already represent themselves. For a custom sized
+//! [`Wire`] type, derive `WireRepr` with `#[wire(identity)]`. This preserves
+//! every byte and requires no conversion traits on its individual fields.
+//!
+//! ```
+//! use flatty::{Wire, wire::be};
+//! use flatty_repr::WireRepr;
+//!
+//! #[flatty::flat(wire = true)]
+//! #[derive(WireRepr)]
+//! #[wire(identity)]
+//! struct Register(be::U16);
+//!
+//! let wire: Register = Register(0x1234u16.into()).into_wire();
+//! assert_eq!(wire.used_bytes(), [0x12, 0x34]);
+//! ```
+//!
+//! The type itself must implement [`Wire`].
+//!
+//! ```compile_fail
+//! #[flatty::flat]
+//! #[derive(flatty_repr::WireRepr)]
+//! #[wire(identity)]
+//! struct Native(u16);
+//! ```
+//!
+//! Identity conversion produces no companion to name.
+//!
+//! ```compile_fail
+//! #[flatty::flat(wire = true)]
+//! #[derive(flatty_repr::WireRepr)]
+//! #[wire(identity, name = "Packet")]
+//! struct Tag(u8);
+//! ```
 #![no_std]
 
 use core::marker::PhantomData;

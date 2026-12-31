@@ -175,7 +175,9 @@ assert!(matches!(Command::from(frame), Command::Set(0x1234)));
 
 By default, the companion is named `WireCommand`. Override the name with `#[wire(name = "Packet")]`. Every field uses its `WireRepr::Repr`, including aliases, generic arguments and nested messages. The representation must implement `Copy`. Fixed-width native numbers use little endian, `bool` uses `wire::Bool`, and explicit wire numbers keep their byte order. Arrays convert element by element.
 
-In generic code, call `value.into_wire()` and `T::from_wire(repr)`. The derive also implements `From` in both directions for each generated companion. See [flatty-repr](repr/src/lib.rs) for examples.
+In generic code, call `value.into_wire()` and `T::from_wire(repr)`. The derive also implements `From` in both directions for each generated companion.
+
+A generated companion represents itself. For your own sized `Wire` type, use `#[derive(WireRepr)]` with `#[wire(identity)]` to keep its existing representation without generating another type. See [flatty-repr](repr/src/lib.rs) for examples.
 
 ### Owned storage and shared memory
 
@@ -193,6 +195,8 @@ The stream adapters enforce `max_msg_len` and distinguish a clean end of stream 
 
 | Previous API | Current API |
 | --- | --- |
+| Automatic `WireRepr` for every `Wire` | Add `#[derive(flatty_repr::WireRepr)]` and `#[wire(identity)]` to custom wire types used as messages or fields. |
+| Generic `T::Repr::from(value)` and `repr.into()` | Use `value.into_wire()` and `T::from_wire(repr)` for `T: WireRepr`. |
 | `#[flat(wire_repr = "WireCommand")]` | Use `#[derive(flatty_repr::WireRepr)]` on `Command`. Add `#[flat]` separately if the native type also needs a flat layout. |
 | `Message::new(init)` | Import `FlatLayout` and call `Message::from_init(init)`. |
 | `MessageInit`, `MessageInitSet`, `message_init::Set` | Use `message::Init` or the variant initializer `message::init::Set`. |

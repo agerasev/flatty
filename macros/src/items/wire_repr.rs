@@ -3,21 +3,48 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use syn::{parse_quote, Attribute, Data, DeriveInput, Error, Fields, Generics, LitStr};
 
-fn companion_name(input: &DeriveInput) -> syn::Result<Ident> {
-    let mut name = None;
+enum Mode {
+    Companion(Ident),
+    Identity,
+}
+
+fn mode(input: &DeriveInput) -> syn::Result<Mode> {
+    let mut mode = None;
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("wire")) {
         attr.parse_nested_meta(|meta| {
-            if !meta.path.is_ident("name") {
-                return Err(meta.error("expected name = \"WireType\""));
+            if mode.is_some() {
+                return Err(meta.error("specify either name or identity only once"));
             }
-            if name.is_some() {
-                return Err(meta.error("duplicate wire representation name"));
-            }
-            name = Some(meta.value()?.parse::<LitStr>()?.parse()?);
+            mode = Some(if meta.path.is_ident("identity") {
+                Mode::Identity
+            } else if meta.path.is_ident("name") {
+                Mode::Companion(meta.value()?.parse::<LitStr>()?.parse()?)
+            } else {
+                return Err(meta.error("expected identity or name = \"WireType\""));
+            });
             Ok(())
         })?;
     }
-    Ok(name.unwrap_or_else(|| format_ident!("Wire{}", input.ident)))
+    Ok(mode.unwrap_or_else(|| Mode::Companion(format_ident!("Wire{}", input.ident))))
+}
+
+fn identity(input: &DeriveInput) -> TokenStream {
+    let name = &input.ident;
+    let mut generics = input.generics.clone();
+    generics
+        .make_where_clause()
+        .predicates
+        .push(parse_quote!(Self: ::flatty::Wire));
+    let (params, args, bounds) = generics.split_for_impl();
+    quote! {
+        impl #params ::flatty_repr::WireRepr for #name #args #bounds {
+            type Repr = Self;
+
+            fn into_wire(self) -> Self { self }
+
+            fn from_wire(value: Self) -> Self { value }
+        }
+    }
 }
 
 fn check_attrs(attrs: &[Attribute]) -> syn::Result<()> {
@@ -27,18 +54,25 @@ fn check_attrs(attrs: &[Attribute]) -> syn::Result<()> {
     Ok(())
 }
 
+fn check_input(input: &DeriveInput) -> syn::Result<()> {
+    let check_fields = |fields: &Fields| fields.iter().try_for_each(|field| check_attrs(&field.attrs));
+    match &input.data {
+        Data::Struct(data) => check_fields(&data.fields),
+        Data::Enum(data) => data.variants.iter().try_for_each(|variant| {
+            check_attrs(&variant.attrs)?;
+            check_fields(&variant.fields)
+        }),
+        Data::Union(_) => Err(Error::new_spanned(&input.ident, "WireRepr does not support unions")),
+    }
+}
+
 /// Convert the fields of a struct or one variant. Keep user paths in the
 /// declaring scope and leave the layout of the native type completely alone.
-fn fields(
-    fields: &mut Fields,
-    generics: &mut Generics,
-    borrowed: bool,
-) -> syn::Result<(TokenStream, TokenStream, TokenStream)> {
+fn fields(fields: &mut Fields, generics: &mut Generics, borrowed: bool) -> (TokenStream, TokenStream, TokenStream) {
     let mut bindings = TokenStream::new();
     let mut encode = TokenStream::new();
     let mut decode = TokenStream::new();
     for (i, field) in fields.iter_mut().enumerate() {
-        check_attrs(&field.attrs)?;
         let key = member(field, i);
         let local = format_ident!("__field_{i}");
         let ty = &field.ty;
@@ -52,11 +86,15 @@ fn fields(
         field.attrs.clear();
         field.ty = parse_quote!(<#ty as ::flatty_repr::WireRepr>::Repr);
     }
-    Ok((bindings, encode, decode))
+    (bindings, encode, decode)
 }
 
 pub fn generate(mut input: DeriveInput) -> syn::Result<TokenStream> {
-    let wire = companion_name(&input)?;
+    check_input(&input)?;
+    let wire = match mode(&input)? {
+        Mode::Identity => return Ok(identity(&input)),
+        Mode::Companion(name) => name,
+    };
     generic::resolve_self(&mut input);
     let native = core::mem::replace(&mut input.ident, wire.clone());
     input.attrs.clear();
@@ -64,7 +102,7 @@ pub fn generate(mut input: DeriveInput) -> syn::Result<TokenStream> {
     let generics = &mut input.generics;
     let (encode, decode) = match &mut input.data {
         Data::Struct(data) => {
-            let (bindings, encode, decode) = fields(&mut data.fields, generics, false)?;
+            let (bindings, encode, decode) = fields(&mut data.fields, generics, false);
             (
                 quote! { let #native { #bindings } = value; Self { #encode } },
                 quote! { let #wire { #bindings } = value; Self { #decode } },
@@ -74,7 +112,6 @@ pub fn generate(mut input: DeriveInput) -> syn::Result<TokenStream> {
             let mut encode = TokenStream::new();
             let mut decode = TokenStream::new();
             for variant in &mut data.variants {
-                check_attrs(&variant.attrs)?;
                 if let Some((_, discriminant)) = &variant.discriminant {
                     return Err(Error::new_spanned(discriminant, "WireRepr requires implicit discriminants"));
                 }
@@ -82,7 +119,7 @@ pub fn generate(mut input: DeriveInput) -> syn::Result<TokenStream> {
                 // sees no direct construction of the generated variants.
                 variant.attrs = vec![parse_quote!(#[allow(dead_code)])];
                 let name = &variant.ident;
-                let (bindings, into, from) = fields(&mut variant.fields, generics, true)?;
+                let (bindings, into, from) = fields(&mut variant.fields, generics, true);
                 encode.extend(quote! {
                     #native::#name { #bindings } =>
                         <Self as ::flatty::FlatLayout>::from_init(#module::init::#name { #into })
@@ -97,13 +134,15 @@ pub fn generate(mut input: DeriveInput) -> syn::Result<TokenStream> {
                 quote!(match ::flatty::FlatEnum::view(&value) { #decode }),
             )
         }
-        Data::Union(_) => return Err(Error::new_spanned(&native, "WireRepr does not support unions")),
+        Data::Union(_) => unreachable!(),
     };
+    let wire_identity = identity(&input);
     let (params, args, bounds) = input.generics.split_for_impl();
     Ok(quote! {
         #[doc = concat!("Fixed-width wire representation of `", stringify!(#native), "`.")]
         #[::flatty::flat(wire = true)]
         #input
+        #wire_identity
 
         // Only the wire fields have to be Copy. Deriving these impls would
         // also require Copy on unrelated native type parameters.
