@@ -6,7 +6,7 @@ use syn::{Data, DeriveInput};
 /// Provide the alignment type and reconstruct the metadata of the unsized tail.
 /// FlatLayout computes the reverse conversion from Rust's own layout.
 pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
-    let align_as_ident = ctx.idents.align_as.as_ref().unwrap();
+    let align_as_ident = &ctx.idents.align_as;
     let (_, generic_args, _) = input.generics.split_for_impl();
     let body = match &input.data {
         Data::Struct(data) => {

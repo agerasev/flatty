@@ -10,8 +10,8 @@ pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     let generic_params = &input.generics.params;
     let (_, generic_args, where_clause) = input.generics.split_for_impl();
 
-    let tag_type = ctx.idents.tag.as_ref().unwrap();
-    let align_as_ident = ctx.idents.align_as.as_ref().unwrap();
+    let tag_type = &ctx.idents.tag;
+    let align_as_ident = &ctx.idents.align_as;
     let align_as_type = quote! { #align_as_ident #generic_args };
     let storage = format_ident!("__flatty_storage_{}", self_ident);
 

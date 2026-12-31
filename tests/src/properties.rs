@@ -157,3 +157,168 @@ fn independent_properties_imply_wire_for_unsized_types() {
     frame.payload.push(3).unwrap();
     assert_eq!(frame.as_bytes(), [1, 2, 2, 3]);
 }
+
+#[test]
+fn native_struct_initializers_follow_padded_field_offsets() {
+    use core::mem::offset_of;
+
+    #[flat]
+    struct Padded {
+        code: u8,
+        count: u32,
+        ready: Bool,
+    }
+
+    #[flat]
+    struct Envelope<T> {
+        id: u8,
+        payload: T,
+    }
+
+    type Record = Envelope<Padded>;
+    let mut storage = Aligned::new(Record::MIN_SIZE, Record::ALIGN);
+    let init = EnvelopeInit {
+        id: 7u8,
+        payload: PaddedInit {
+            code: 9u8,
+            count: from_fn::<u32>(|bytes| {
+                bytes.copy_from_slice(&42u32.to_ne_bytes());
+                Ok(())
+            }),
+            ready: Bool::True,
+        },
+    };
+    let record = Record::new_in_place(&mut storage, init).unwrap();
+    assert_eq!((record.id, record.payload.code, record.payload.count), (7, 9, 42));
+    // SAFETY: Successful emplacement initialized all fields. Padding may be uninitialized.
+    let record = unsafe { Record::from_uninit_bytes(&storage) }.unwrap();
+    assert_eq!(record.payload.ready, Bool::True);
+
+    let invalid = EnvelopeInit {
+        id: 7u8,
+        payload: PaddedInit {
+            code: 9u8,
+            count: 42u32,
+            ready: from_fn::<Bool>(|bytes| {
+                bytes[0] = 2;
+                Ok(())
+            }),
+        },
+    };
+    let err = Record::new_in_place(&mut storage, invalid).err().unwrap();
+    assert_eq!(err.kind, ErrorKind::InvalidData);
+    assert_eq!(err.pos, offset_of!(Record, payload) + offset_of!(Padded, ready));
+}
+
+mod sized_wire_structs {
+    use super::*;
+
+    #[flat(wire = true)]
+    enum Message {
+        Empty,
+        Value(Bool),
+        Data([u8; 3]),
+    }
+
+    #[flat(wire = true)]
+    struct Packet {
+        id: u8,
+        message: Message,
+    }
+
+    #[flat(wire = true)]
+    struct Frame<T: Wire, const N: usize>([u8; N], T);
+
+    #[test]
+    fn nested_fields_accept_values_and_emplacers() {
+        let empty = Packet::new(PacketInit {
+            id: 1u8,
+            message: MessageInitEmpty,
+        })
+        .unwrap();
+        assert_eq!(empty.as_bytes(), [1, 0, 0, 0, 0]);
+
+        let mut bytes = [0xff; 6];
+        let packet: &mut Packet = PacketInit {
+            id: 2u8,
+            message: MessageInitValue(Bool::True),
+        }
+        .emplace_bytes(&mut bytes)
+        .unwrap();
+        assert_eq!(packet.as_bytes(), [2, 1, 1, 0, 0]);
+        let MessageMut::Value(flag) = packet.message.as_mut() else {
+            panic!("expected Value");
+        };
+        *flag = Bool::False;
+        assert_eq!(bytes, [2, 1, 0, 0, 0, 0xff]);
+
+        let data = Message::new(MessageInitData([3u8, 4, 5])).unwrap();
+        *Packet::from_mut_bytes(&mut bytes).unwrap() = Packet::new(PacketInit { id: 2u8, message: data }).unwrap();
+        assert_eq!(Packet::from_bytes(&bytes).unwrap().used_bytes(), [2, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn generic_tuple_frame_preserves_suffix_and_reports_nested_offset() {
+        type Header = Frame<Packet, 2>;
+        let mut bytes = [0xff; 9];
+        let init = FrameInit(
+            [6u8, 7],
+            PacketInit {
+                id: 3u8,
+                message: MessageInitEmpty,
+            },
+        );
+        let frame = Header::new_in_place_bytes(&mut bytes, init).unwrap();
+        assert_eq!(frame.used_bytes(), [6, 7, 3, 0, 0, 0, 0]);
+        assert_eq!(&bytes[7..], [0xff; 2]);
+
+        let invalid = from_fn::<Bool>(|field| {
+            field[0] = 2;
+            Ok(())
+        });
+        let init = FrameInit(
+            [8u8, 9],
+            PacketInit {
+                id: 4u8,
+                message: MessageInitValue(invalid),
+            },
+        );
+        let err = Header::new_in_place_bytes(&mut bytes, init).err().unwrap();
+        assert_eq!((err.kind, err.pos), (ErrorKind::InvalidData, 4));
+        assert_eq!(&bytes[7..], [0xff; 2]);
+    }
+
+    #[test]
+    fn unit_initializer_leaves_destination_untouched() {
+        #[flat(wire = true)]
+        struct Empty;
+
+        assert!(Empty::new(EmptyInit).unwrap().as_bytes().is_empty());
+        let mut bytes = [0xff; 2];
+        Empty::new_in_place_bytes(&mut bytes, EmptyInit).unwrap();
+        assert_eq!(bytes, [0xff; 2]);
+    }
+}
+
+#[test]
+fn initializer_self_paths_refer_to_the_declaring_type() {
+    trait Select {
+        type Value: Flat;
+    }
+
+    #[flat]
+    struct Wrapper<T>(<Self as Select>::Value, T)
+    where
+        T: Flat;
+
+    impl<T: Flat> Select for Wrapper<T> {
+        type Value = u8;
+    }
+
+    impl<A, B> Select for WrapperInit<A, B> {
+        type Value = ();
+    }
+
+    let wrapped = Wrapper::<u16>::new(WrapperInit(5u8, 7u16)).unwrap();
+    assert_eq!((wrapped.0, wrapped.1), (5, 7));
+}

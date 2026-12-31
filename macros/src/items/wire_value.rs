@@ -52,22 +52,8 @@ pub fn prepare(ctx: &mut Context, input: &mut DeriveInput) -> syn::Result<Derive
 
 pub fn impls(ctx: &Context, input: &DeriveInput, derives: &Derives) -> TokenStream {
     let name = &input.ident;
-    let (params, args, bounds) = input.generics.split_for_impl();
-    let mut result = quote! {
-        impl #params #name #args #bounds {
-            /// Build an initialized fixed-width message by value.
-            pub fn new(init: impl ::flatty::Emplacer<Self>) -> ::core::result::Result<Self, ::flatty::Error> {
-                let mut value = ::core::mem::MaybeUninit::<Self>::uninit();
-                // SAFETY: The entire destination is aligned and writable.
-                // Emplacer initializes a valid Self on success.
-                let storage = unsafe {
-                    ::core::slice::from_raw_parts_mut(value.as_mut_ptr().cast(), ::core::mem::size_of::<Self>())
-                };
-                <Self as ::flatty::FlatLayout>::new_in_place(storage, init)?;
-                ::core::result::Result::Ok(unsafe { value.assume_init() })
-            }
-        }
-    };
+    let (_, args, _) = input.generics.split_for_impl();
+    let mut result = TokenStream::new();
     if let Some(index) = ctx.default_variant {
         let Data::Enum(data) = &input.data else { unreachable!() };
         let variant = &data.variants[index];
@@ -96,7 +82,7 @@ pub fn impls(ctx: &Context, input: &DeriveInput, derives: &Derives) -> TokenStre
             }
         });
     }
-    let view = ctx.idents.ref_.as_ref().unwrap();
+    let view = &ctx.idents.ref_;
     let mut view_generics = input.generics.clone();
     view_generics.params.insert(0, parse_quote!('__flatty_view));
     let (_, view_args, _) = view_generics.split_for_impl();

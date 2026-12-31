@@ -26,7 +26,7 @@ fn check_size(fields: &Fields, tag_size: TokenStream) -> TokenStream {
 }
 
 fn as_bytes_impl(ctx: &Context, input: &DeriveInput) -> TokenStream {
-    if ctx.info.sized && ctx.info.wire && ctx.c_like_enum == Some(false) {
+    if ctx.info.sized && ctx.stored() {
         // The private storage covers the full payload, including any spare
         // bytes. Every field is byte-aligned and preserves initialization.
         return marker_impl(input, quote! { ::flatty::AsBytes }, quote! {});
@@ -64,8 +64,11 @@ fn as_bytes_impl(ctx: &Context, input: &DeriveInput) -> TokenStream {
             extra_bounds = quote! { + ::flatty::Unaligned };
         }
     }
-    // Generic sized payload enums were rejected in check_layout. DST enums
-    // initialize their entire storage in their generated emplacer.
+    // For generic native wire enums we also need the alignment proof at
+    // the impl boundary. The or-pattern in enum_ checks field identity.
+    if ctx.info.sized && ctx.info.wire && matches!(input.data, Data::Enum(_)) {
+        extra_bounds = quote! { + ::flatty::Unaligned };
+    }
     let impl_ = marker_impl(input, quote! { ::flatty::AsBytes }, extra_bounds);
     quote! { #checks #impl_ }
 }

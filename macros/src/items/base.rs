@@ -32,13 +32,13 @@ fn fields_layout(ctx: &Context, fields: &Fields, index: usize) -> TokenStream {
     }
 }
 
-/// Generate one layout per payload. Sized structs use the compiler's
-/// `offset_of!` directly and fieldless enums only need a tag validator.
+/// Generate one layout per payload for initialization and field access.
 pub fn self_impl(ctx: &Context, input: &DeriveInput) -> TokenStream {
     let ident = &input.ident;
     let (params, args, where_clause) = input.generics.split_for_impl();
     let items = match &input.data {
-        Data::Struct(data) if !ctx.info.sized => {
+        Data::Struct(data) if ctx.info.sized => fields_layout(ctx, &data.fields, 0),
+        Data::Struct(data) => {
             let layout = fields_layout(ctx, &data.fields, 0);
             let name = layout_ident(0);
             let last = data.fields.len() - 1;
@@ -47,7 +47,7 @@ pub fn self_impl(ctx: &Context, input: &DeriveInput) -> TokenStream {
                 const LAST_FIELD_OFFSET: usize = Self::#name.offsets[#last];
             }
         }
-        Data::Enum(data) if !ctx.c_like_enum.unwrap() => {
+        Data::Enum(data) if !ctx.fieldless() => {
             let tag = ctx.info.tag_type.as_ref().unwrap();
             let layouts = data
                 .variants
@@ -92,7 +92,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
             )
         }
         Data::Enum(data) => {
-            let tag = ctx.idents.tag.as_ref().unwrap();
+            let tag = &ctx.idents.tag;
             let storage = format_ident!("__flatty_storage_{}", ident);
             let min = (0..data.variants.len())
                 .map(layout_ident)

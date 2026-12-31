@@ -3,7 +3,7 @@ mod info;
 mod items;
 mod utils;
 
-use context::{AssocIdents, Context};
+use context::{AssocIdents, Context, EnumRepr};
 use info::Info;
 
 use proc_macro::TokenStream;
@@ -101,6 +101,12 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
 
 /// Attribute macro that creates a flat type from `struct` or `enum` declaration.
 ///
+/// Every type `T` gets a `TInit` emplacer that accepts one emplacer per field.
+/// Sized types also get `T::new(init)`. Enums provide `TInitVariant` for each
+/// variant, plus `tag()`, `as_ref()` and `as_mut()`. Payload views are enums
+/// of field references. For fieldless enums, `TRef` and `TMut` alias `T` and
+/// the view methods borrow the enum directly.
+///
 /// # Usage examples
 ///
 /// ```rust_no_check
@@ -132,27 +138,37 @@ fn check_layout(info: &Info, input: &DeriveInput) -> syn::Result<Option<usize>> 
 /// + `unaligned = true` implements `Unaligned`, requiring byte-aligned fields and a `u8` tag.
 /// + `portable = true` implements `Portable`, requiring platform-independent fields and a
 ///   `u8` tag. The representation may contain padding or inactive payload bytes.
-/// + `wire = true` enables all three properties. Payload enums use private
-///   storage and generated `Init`, `Ref` and `Mut` types. A sized wire enum
-///   reserves enough space for its largest variant and initializes spare
-///   bytes to zero. `Enum::new(init)` builds a value by emplacing it in that
-///   storage. Fieldless enums keep their native variants.
+/// + `wire = true` enables all three properties. Sized enums keep native
+///   variants when the declared field types and counts match across variants,
+///   ignoring field names and order. This includes single-variant and fieldless
+///   enums. Other sized wire enums use private storage for the largest
+///   variant and initialize spare bytes to zero.
 /// + `wire_repr = "Name"` keeps a native sized enum and generates a separate
 ///   fixed-width `Wire` type with `From` conversions in both directions.
 ///   The original enum implements `Portable` and `Unaligned`. Its payload
 ///   fields must implement `Copy + Wire` for the conversions.
 #[proc_macro_attribute]
 pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let info = parse_macro_input!(attr as Info);
+    let mut input = parse_macro_input!(item as DeriveInput);
+    utils::generic::resolve_self(&mut input);
+    let ident = input.ident.clone();
     let mut ctx = Context {
-        info: parse_macro_input!(attr as Info),
-        idents: AssocIdents::default(),
-        c_like_enum: None,
+        info,
+        idents: AssocIdents {
+            init: format_ident!("{ident}Init"),
+            tag: format_ident!("{ident}Tag"),
+            ref_: format_ident!("{ident}Ref"),
+            mut_: format_ident!("{ident}Mut"),
+            align_as: format_ident!("{ident}AlignAs"),
+        },
+        enum_repr: None,
         default_variant: None,
     };
-    let mut input = parse_macro_input!(item as DeriveInput);
+    let mut derives = items::wire_value::Derives::default();
+    let mut proof = quote! {};
     let sized_wire_enum =
         ctx.info.wire && ctx.info.sized && matches!(input.data, Data::Enum(_)) && !items::enum_::is_c_like(&input);
-    let mut derives = items::wire_value::Derives::default();
     if sized_wire_enum {
         derives = match items::wire_value::prepare(&mut ctx, &mut input) {
             Ok(derives) => derives,
@@ -163,144 +179,71 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
         Ok(default) => default,
         Err(error) => return error.into_compile_error().into(),
     };
-
-    match &input.data {
-        Data::Struct(_) => {}
-        Data::Enum(_) => {
-            if ctx.info.tag_type.is_none() {
-                ctx.info.tag_type = Some(Ident::new("u8", Span::call_site()));
+    if let Data::Enum(data) = &mut input.data {
+        ctx.info.tag_type.get_or_insert_with(|| Ident::new("u8", Span::call_site()));
+        ctx.enum_repr = Some(if !ctx.info.sized {
+            EnumRepr::Stored
+        } else if data.variants.iter().all(|v| v.fields.is_empty()) {
+            EnumRepr::Fieldless
+        } else if !ctx.info.wire {
+            EnumRepr::Native
+        } else if let Some(pattern) = items::enum_::matching_fields(data) {
+            // Syntactic equality only selects a candidate. For concrete
+            // types the AsBytes assertions check the real target layout.
+            // For generics rustc must unify every corresponding binding.
+            if !input.generics.params.is_empty() && data.variants.len() > 1 {
+                let (params, args, bounds) = input.generics.split_for_impl();
+                proof = quote! {
+                    impl #params #ident #args #bounds {
+                        #[allow(dead_code)]
+                        fn __flatty_check_fields(&self) {
+                            let (#pattern) = self;
+                        }
+                    }
+                };
             }
-            if items::enum_::is_c_like(&input) {
-                ctx.c_like_enum = Some(true);
-                ctx.idents.tag = Some(input.ident.clone());
-            } else {
-                ctx.c_like_enum = Some(false);
-                ctx.idents.tag = Some(format_ident!("{}Tag", input.ident));
-            };
-            if !ctx.info.sized || sized_wire_enum {
-                ctx.idents.ref_ = Some(format_ident!("{}Ref", input.ident));
-                ctx.idents.mut_ = Some(format_ident!("{}Mut", input.ident));
+            for variant in &mut data.variants {
+                variant.attrs.retain(|a| !a.path.is_ident("default"));
             }
-        }
-        Data::Union(_) => unimplemented!(),
-    };
-    if !ctx.info.sized {
-        ctx.idents.align_as = Some(format_ident!("{}AlignAs", input.ident));
+            EnumRepr::Native
+        } else {
+            EnumRepr::Stored
+        });
     }
-    if !ctx.info.sized || sized_wire_enum {
-        ctx.idents.init = Some(format_ident!("{}Init", input.ident));
-    }
 
-    let specific = match &input.data {
-        Data::Struct(_) => {
-            if ctx.info.sized {
-                let derive_default = if ctx.info.default {
-                    quote! { #[derive(Default)] }
-                } else {
-                    quote! {}
-                };
-
-                quote! {
-                    #derive_default
-                    #[repr(C)]
-                    #input
-                }
-            } else {
-                let align_as_struct = items::align_as::struct_(&ctx, &input);
-                let init_struct = items::init::struct_(&ctx, &input);
-
-                let init_impl = items::init::impl_(&ctx, &input);
-
-                let base_impl = items::base::impl_(&ctx, &input);
-                let default_impl = if ctx.info.default {
-                    items::init::impl_default(&ctx, &input)
-                } else {
-                    quote! {}
-                };
-
-                quote! {
-                    #[repr(C)]
-                    #input
-
-                    #align_as_struct
-                    #init_struct
-
-                    #init_impl
-
-                    #base_impl
-                    #default_impl
-                }
-            }
+    let derive_default = (ctx.info.sized && ctx.info.default && !sized_wire_enum).then(|| quote!(#[derive(Default)]));
+    let definition = match ctx.enum_repr {
+        None => quote! { #derive_default #[repr(C)] #input },
+        Some(EnumRepr::Stored) if ctx.info.sized => items::sized_enum::struct_(&ctx, &input),
+        Some(EnumRepr::Stored) => items::unsized_enum::struct_(&ctx, &input),
+        Some(_) => {
+            let tag = ctx.info.tag_type.as_ref().unwrap();
+            let repr = if ctx.fieldless() { quote!(#tag) } else { quote!(C, #tag) };
+            quote! { #derive_default #[repr(#repr)] #input }
         }
-        Data::Enum(_) => {
-            if ctx.info.sized && !sized_wire_enum {
-                let tag_type = ctx.info.tag_type.as_ref().unwrap();
-                let derive_default = if ctx.info.default {
-                    quote! { #[derive(Default)] }
-                } else {
-                    quote! {}
-                };
-                let (repr, tag_struct) = if !ctx.c_like_enum.unwrap() {
-                    (quote! { #[repr(C, #tag_type)] }, items::tag::struct_(&ctx, &input, true))
-                } else {
-                    (quote! { #[repr(#tag_type)] }, quote! {})
-                };
-
-                quote! {
-                    #derive_default
-                    #repr
-                    #input
-
-                    #tag_struct
-                }
-            } else {
-                let struct_ = if sized_wire_enum {
-                    items::sized_enum::struct_(&ctx, &input)
-                } else {
-                    items::unsized_enum::struct_(&ctx, &input)
-                };
-                let align_as_struct = (!ctx.info.sized).then(|| items::align_as::struct_(&ctx, &input));
-                let tag_struct = items::tag::struct_(&ctx, &input, false);
-                let ref_struct = items::enum_::ref_struct(&ctx, &input);
-                let view_attrs = derives.view_attrs();
-                let mut_struct = items::enum_::mut_struct(&ctx, &input);
-                let init_struct = items::init::struct_(&ctx, &input);
-
-                let tag_impl = items::tag::impl_(&ctx, &input);
-                let ref_impl = items::enum_::ref_impl(&ctx, &input);
-                let mut_impl = items::enum_::mut_impl(&ctx, &input);
-                let init_impl = items::init::impl_(&ctx, &input);
-
-                let base_impl = if sized_wire_enum {
-                    items::wire_value::impls(&ctx, &input, &derives)
-                } else {
-                    items::base::impl_(&ctx, &input)
-                };
-                let default_impl = (!ctx.info.sized && ctx.info.default).then(|| items::init::impl_default(&ctx, &input));
-
-                quote! {
-                    #struct_
-
-                    #align_as_struct
-                    #tag_struct
-                    #view_attrs
-                    #ref_struct
-                    #mut_struct
-                    #init_struct
-
-                    #tag_impl
-                    #ref_impl
-                    #mut_impl
-                    #init_impl
-
-                    #base_impl
-                    #default_impl
-                }
-            }
-        }
-        Data::Union(_) => unimplemented!(),
     };
-
+    let views = ctx.enum_repr.map(|_| {
+        let tag = items::tag::struct_(&ctx, &input);
+        let tag_impl = items::tag::impl_(&ctx, &input);
+        let view_attrs = derives.view_attrs();
+        let ref_struct = items::enum_::ref_struct(&ctx, &input);
+        let mut_struct = items::enum_::mut_struct(&ctx, &input);
+        let ref_impl = items::enum_::ref_impl(&ctx, &input);
+        let mut_impl = items::enum_::mut_impl(&ctx, &input);
+        quote! { #tag #tag_impl #view_attrs #ref_struct #mut_struct #ref_impl #mut_impl }
+    });
+    let init_struct = items::init::struct_(&ctx, &input);
+    let init_impl = items::init::impl_(&ctx, &input);
+    let layout = if ctx.info.sized {
+        let constructor = items::init::constructor(&input);
+        let traits = sized_wire_enum.then(|| items::wire_value::impls(&ctx, &input, &derives));
+        quote! { #constructor #traits }
+    } else {
+        let align = items::align_as::struct_(&ctx, &input);
+        let base = items::base::impl_(&ctx, &input);
+        let default = ctx.info.default.then(|| items::init::impl_default(&ctx, &input));
+        quote! { #align #base #default }
+    };
     let base_self_impl = items::base::self_impl(&ctx, &input);
     let cast_impl = items::cast::impl_(&ctx, &input);
     let flat_impl = items::flat::impl_(&ctx, &input);
@@ -312,8 +255,12 @@ pub fn flat(attr: TokenStream, item: TokenStream) -> TokenStream {
         .map(|name| items::wire_repr::generate(&input, name));
 
     TokenStream::from(quote! {
-        #specific
-
+        #definition
+        #proof
+        #views
+        #init_struct
+        #init_impl
+        #layout
         #base_self_impl
         #cast_impl
         #flat_impl

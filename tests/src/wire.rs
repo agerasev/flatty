@@ -53,12 +53,81 @@ fn sized_variants_fill_their_representation() {
     use flatty::prelude::*;
 
     let value = WireEnum::new(WireEnumInitB(le::F32::from(1.0), WireStruct::default())).unwrap();
+    assert!(matches!(value, WireEnum::B(..)));
     let mut bytes = value.as_bytes().to_vec();
     assert_eq!(bytes[0], 0);
-    let replacement = WireEnum::new(WireEnumInitC(WireStruct::default(), le::F32::from(0.0))).unwrap();
+    let replacement = WireEnum::C(WireStruct::default(), le::F32::from(0.0));
     *WireEnum::from_mut_bytes(&mut bytes).unwrap() = replacement;
     assert_eq!(bytes[0], 1);
     assert!(bytes[1..].iter().all(|&b| b == 0));
+}
+
+#[test]
+fn single_generic_variant_supports_native_patterns_and_views() {
+    use flatty::prelude::*;
+
+    #[flat(wire = true, default = true)]
+    enum Single<T> {
+        #[default]
+        Value(T),
+    }
+
+    let mut msg = Single::<u8>::default();
+    assert!(matches!(msg, Single::Value(0)));
+    let SingleMut::Value(value) = msg.as_mut();
+    *value = 7;
+    assert_eq!(msg.used_bytes(), [0, 7]);
+    let msg = Single::<u8>::new(SingleInitValue(9u8)).unwrap();
+    assert!(matches!(msg.as_ref(), SingleRef::Value(9)));
+    assert_eq!(msg.tag(), SingleTag::Value);
+}
+
+#[test]
+fn reordered_generic_fields_keep_native_constructors_and_borrowed_views() {
+    use flatty::prelude::*;
+
+    #[flat(wire = true)]
+    enum Packet<T> {
+        Data(T, u8),
+        Reply { port: u8, data: T },
+    }
+
+    let mut bytes = [0xff; 5];
+    let msg = Packet::<[u8; 2]>::new_in_place_bytes(&mut bytes, PacketInitData([1u8, 2], 3u8)).unwrap();
+    assert!(matches!(msg, Packet::Data([1, 2], 3)));
+    let view: PacketRef<'_, [u8; 2]> = msg.as_ref();
+    assert!(matches!(view, PacketRef::Data([1, 2], 3)));
+    *msg = Packet::Reply { port: 4, data: [5, 6] };
+    assert_eq!(msg.tag(), PacketTag::Reply);
+    let view: PacketMut<'_, [u8; 2]> = msg.as_mut();
+    let PacketMut::Reply { port, data } = view else {
+        panic!("expected Reply")
+    };
+    *port = 7;
+    data[1] = 8;
+    assert_eq!(bytes, [1, 7, 5, 8, 0xff]);
+}
+
+#[test]
+fn explicit_native_layout_check_allows_different_payload_types_with_views() {
+    use flatty::prelude::*;
+
+    #[flat(as_bytes = true, portable = true, unaligned = true)]
+    enum Word {
+        Number(le::U16),
+        Pair(u8, u8),
+    }
+
+    let mut word = Word::new(WordInitNumber(le::U16::from(0x0201))).unwrap();
+    assert_eq!(word.used_bytes(), [0, 1, 2]);
+    assert!(matches!(word.as_ref(), WordRef::Number(_)));
+    word = Word::Pair(3, 4);
+    let WordMut::Pair(_, high) = word.as_mut() else {
+        panic!("expected Pair")
+    };
+    *high = 5;
+    assert!(matches!(word, Word::Pair(3, 5)));
+    assert_eq!(word.as_bytes(), [1, 3, 5]);
 }
 
 #[test]
@@ -224,6 +293,17 @@ fn fieldless_wire_and_native_payload_enums_keep_their_variants() {
 
     assert_eq!(Code::On.as_bytes(), [1]);
     assert!(matches!(Native::from_bytes(&[1, 0]), Ok(Native::Value(Code::Off))));
+
+    let mut code = Code::new(CodeInitOff).unwrap();
+    assert!(matches!(code.tag(), CodeTag::Off));
+    let view: &CodeRef = code.as_ref();
+    assert!(matches!(view, CodeRef::Off));
+    let view: &mut CodeMut = code.as_mut();
+    *view = CodeMut::On;
+    assert!(matches!(code, Code::On));
+    let mut bytes = [0xff; 2];
+    Code::new_in_place_bytes(&mut bytes, CodeInit::On).unwrap();
+    assert_eq!(bytes, [1, 0xff]);
 }
 
 #[test]

@@ -14,7 +14,7 @@ pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     let ident = &input.ident;
     let params = &input.generics.params;
     let where_clause = &input.generics.where_clause;
-    let tag = ctx.idents.tag.as_ref().unwrap();
+    let tag = &ctx.idents.tag;
     let storage = format_ident!("__flatty_storage_{ident}");
 
     // Keep user field types in the declaring module so their paths and

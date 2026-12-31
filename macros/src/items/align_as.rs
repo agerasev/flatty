@@ -26,7 +26,7 @@ pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     };
 
     let vis = &input.vis;
-    let align_as_type = ctx.idents.align_as.as_ref().unwrap();
+    let align_as_type = &ctx.idents.align_as;
 
     let generic_params = &input.generics.params;
     let where_clause = &input.generics.where_clause;

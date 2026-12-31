@@ -10,9 +10,9 @@
 //! * [`Portable`] means the layout and interpretation agree across platforms.
 //!
 //! Any type with all three automatically implements [`Wire`]. Use
-//! `#[flat(wire = true)]` to request all three and generate storage for
-//! payload enums. Set `as_bytes`, `unaligned` and `portable` individually
-//! to check the native layout instead.
+//! `#[flat(wire = true)]` to request all three. For a concrete enum,
+//! setting `as_bytes`, `unaligned` and `portable` individually checks the
+//! native layout even when the variant field types differ.
 //!
 //! # Validation and byte views
 //!
@@ -114,12 +114,48 @@
 //! let _ = Message::Empty.as_bytes();
 //! ```
 //!
+//! # Initializers and enum views
+//!
+//! Every [`flat`] struct and enum gets an `Init` type. Each field takes
+//! an [`Emplacer`], which can be a sized flat value or another initializer.
+//! Sized types also have a `new` constructor that returns an owned value.
+//! The same initializer works with [`FlatLayout::new_in_place`].
+//!
+//! ```
+//! use flatty::flat;
+//! #[flat]
+//! enum Status { Idle, Ready(u32) }
+//! #[flat]
+//! struct Report { id: u8, status: Status }
+//!
+//! let mut report = Report::new(ReportInit { id: 1u8, status: StatusInitReady(42u32) }).unwrap();
+//! if let StatusMut::Ready(value) = report.status.as_mut() {
+//!     *value += 1;
+//! }
+//! assert!(matches!(report.status, Status::Ready(43)));
+//! ```
+//!
+//! All flat enums provide `tag()`, `as_ref()` and `as_mut()`. A payload
+//! enum returns views of its fields such as `StatusRef<'_>` and `StatusMut<'_>`.
+//! For a fieldless enum the view types alias the enum and the methods
+//! return shared and mutable references to it.
+//!
+//! Generated initializers still require [`AsBytes`] to write into `&mut [u8]`.
+//!
+//! ```compile_fail
+//! use flatty::{flat, Emplacer};
+//! #[flat]
+//! enum Status { Idle, Ready(u32) }
+//! StatusInitIdle.emplace_bytes(&mut [0u8; 8]).unwrap();
+//! ```
+//!
 //! # Fixed-width wire enums
 //!
-//! A sized `#[flat(wire = true)]` enum with payloads uses private storage
-//! sized for its largest variant. The tag and the entire payload stay
-//! initialized, including when a shorter variant replaces a longer one.
-//! Use the generated initializers and views just as for an unsized enum.
+//! A sized `#[flat(wire = true)]` enum keeps native variants when all
+//! variants declare the same field types with the same counts, in any
+//! order. This includes fieldless and single-variant enums. Other shapes
+//! use private storage sized for the largest variant. The tag and payload
+//! stay initialized even when a shorter variant replaces a longer one.
 //!
 //! ```
 //! use flatty::{flat, prelude::*};

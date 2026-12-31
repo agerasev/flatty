@@ -25,11 +25,11 @@ pub fn validate_code(ctx: &Context, input: &DeriveInput, bytes_ident: &TokenStre
     }
 }
 
-pub fn struct_(ctx: &Context, input: &DeriveInput, local: bool) -> TokenStream {
+pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     if let Data::Enum(data) = &input.data {
         let tag_type = ctx.info.tag_type.as_ref().unwrap();
-        let vis = if !local { Some(&input.vis) } else { None };
-        let tag = ctx.idents.tag.as_ref().unwrap();
+        let vis = &input.vis;
+        let tag = &ctx.idents.tag;
         let variants = data.variants.iter().fold(quote! {}, |accum, var| {
             let ident = &var.ident;
             quote! {
@@ -63,23 +63,19 @@ pub fn struct_(ctx: &Context, input: &DeriveInput, local: bool) -> TokenStream {
 }
 
 pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
-    if let Data::Enum(..) = &input.data {
-        let self_ident = &input.ident;
-
-        let (generic_params, generic_args, where_clause) = input.generics.split_for_impl();
-
-        let tag_type = ctx.idents.tag.as_ref().unwrap();
-
-        quote! {
-            impl #generic_params #self_ident #generic_args
-            #where_clause
-            {
-                pub fn tag(&self) -> #tag_type {
-                    self.storage.tag()
-                }
-            }
-        }
+    let Data::Enum(data) = &input.data else { unreachable!() };
+    let ident = &input.ident;
+    let (params, args, bounds) = input.generics.split_for_impl();
+    let tag = &ctx.idents.tag;
+    let body = if ctx.stored() {
+        quote! { self.storage.tag() }
     } else {
-        panic!("Only enum has tag");
+        let variants = data.variants.iter().map(|v| &v.ident);
+        quote! { match self { #(Self::#variants { .. } => #tag::#variants,)* } }
+    };
+    quote! {
+        impl #params #ident #args #bounds {
+            pub fn tag(&self) -> #tag { #body }
+        }
     }
 }

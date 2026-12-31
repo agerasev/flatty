@@ -1,4 +1,4 @@
-use crate::{items::base, Context};
+use crate::{items::base, utils::generic, Context};
 use convert_case::{Case, Casing};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -100,7 +100,7 @@ pub fn struct_(ctx: &Context, input: &DeriveInput) -> TokenStream {
         }
     }
 
-    let init_ident = ctx.idents.init.as_ref().unwrap();
+    let init_ident = &ctx.idents.init;
     let vis = &input.vis;
 
     let prefix = "";
@@ -206,9 +206,14 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     }
 
     let self_ident = &input.ident;
-    let init_ident = ctx.idents.init.as_ref().unwrap();
+    let init_ident = &ctx.idents.init;
 
-    let (_, self_args, where_clause) = input.generics.split_for_impl();
+    let (_, self_args, _) = input.generics.split_for_impl();
+    let where_clause = generic::where_clause(
+        input,
+        quote! { ::flatty::Flat + ::core::marker::Sized },
+        (!ctx.info.sized).then(|| quote! { ::flatty::Flat }),
+    );
 
     let init_params = data_params(&input.data, "");
 
@@ -217,7 +222,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
             let layout = base::layout_ident(0);
             let body = collect_fields(&data.fields, quote! { <#self_ident #self_args>::#layout }, |i, f| {
                 let item = base::member(f, i);
-                quote! { self.#item }
+                quote! { __flatty_init.#item }
             });
             quote! {
                 let __flatty_offset = 0;
@@ -225,23 +230,31 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
             }
         }
         Data::Enum(data) => {
-            let tag_ident = ctx.idents.tag.as_ref().unwrap();
+            let tag_ident = &ctx.idents.tag;
             let items = data.variants.iter().enumerate().map(|(idx, var)| {
                 let ident = &var.ident;
                 let members = var.fields.iter().enumerate().map(|(i, f)| base::member(f, i));
                 let bindings = (0..var.fields.len())
                     .map(|i| format_ident!("__flatty_field_{i}"))
                     .collect::<Vec<_>>();
-                let layout = base::layout_ident(idx);
-                let limit = ctx.info.sized.then(|| {
+                let payload = (!var.fields.is_empty()).then(|| {
+                    let layout = base::layout_ident(idx);
+                    let limit = ctx.info.sized.then(|| {
+                        quote! {
+                            // A custom initializer for the last field must not see the reserve.
+                            let __flatty_bytes = &mut __flatty_bytes[..<#self_ident #self_args>::#layout.min_size];
+                        }
+                    });
+                    let body = collect_fields(&var.fields, quote! { <#self_ident #self_args>::#layout }, |i, _| {
+                        let binding = &bindings[i];
+                        quote! { #binding }
+                    });
                     quote! {
-                        // A custom initializer for the last field must not see the reserve.
-                        let __flatty_bytes = &mut __flatty_bytes[..<#self_ident #self_args>::#layout.min_size];
+                        let __flatty_offset = <#self_ident #self_args>::DATA_OFFSET;
+                        let __flatty_bytes = &mut __flatty_bytes[__flatty_offset..];
+                        #limit
+                        #body
                     }
-                });
-                let body = collect_fields(&var.fields, quote! { <#self_ident #self_args>::#layout }, |i, _| {
-                    let binding = &bindings[i];
-                    quote! { #binding }
                 });
                 quote! {
                     #init_ident::#ident { #(#members: #bindings,)* } => {
@@ -250,14 +263,11 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
                                 #tag_ident::#ident, __flatty_bytes,
                             )?;
                         }
-                        let __flatty_offset = <#self_ident #self_args>::DATA_OFFSET;
-                        let __flatty_bytes = &mut __flatty_bytes[__flatty_offset..];
-                        #limit
-                        #body
+                        #payload
                     }
                 }
             });
-            quote! { match self { #(#items),* } }
+            quote! { match __flatty_init { #(#items),* } }
         }
         _ => unimplemented!(),
     };
@@ -343,18 +353,33 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
             )
         }
     };
+    let (type_params, _, _) = input.generics.split_for_impl();
+    let field_bounds = init_params.iter().flatten().map(|param| &param.bound);
     let init_args = make_args(init_params.iter().flatten());
     let all_params = extend_params(&input.generics, init_params.iter().flatten());
     // A unit variant or a short payload may leave any amount of unused space.
     // AsBytes exposes the complete storage as initialized bytes. In a DST
     // struct the AsBytes field bounds rule out gaps between fields.
-    let initialize_storage = if ctx.info.as_bytes && matches!(input.data, Data::Enum(_)) {
+    let initialize_storage = if ctx.info.as_bytes && ctx.stored() {
         quote! { <[_]>::fill(__flatty_bytes, ::core::mem::MaybeUninit::new(0)); }
     } else {
         quote! {}
     };
     quote! {
         #impls
+
+        // Interpret field types in the original type's scope. In particular,
+        // the initializer's synthetic type parameters cannot shadow them.
+        impl #type_params #self_ident #self_args #where_clause {
+            unsafe fn __flatty_init(
+                __flatty_init: #init_ident<#(impl #field_bounds,)*>,
+                __flatty_bytes: &mut [::core::mem::MaybeUninit<::core::primitive::u8>],
+            ) -> ::core::result::Result<(), ::flatty::Error> {
+                #initialize_storage
+                #body
+                ::core::result::Result::Ok(())
+            }
+        }
 
         #[allow(non_camel_case_types)]
         unsafe impl #all_params ::flatty::Emplacer<#self_ident #self_args> for #init_ident<#init_args>
@@ -366,8 +391,7 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
             ) -> ::core::result::Result<&'__flatty_a mut #self_ident #self_args, ::flatty::Error> {
                 let len = #len;
                 let __flatty_bytes = &mut __flatty_bytes[..len];
-                #initialize_storage
-                #body
+                unsafe { <#self_ident #self_args>::__flatty_init(self, __flatty_bytes)? };
                 ::core::result::Result::Ok(unsafe {
                     <#self_ident #self_args as ::flatty::traits::FlatLayout>::from_mut_uninit_bytes_unchecked(__flatty_bytes)
                 })
@@ -376,9 +400,31 @@ pub fn impl_(ctx: &Context, input: &DeriveInput) -> TokenStream {
     }
 }
 
+pub fn constructor(input: &DeriveInput) -> TokenStream {
+    let name = &input.ident;
+    let (params, args, bounds) = input.generics.split_for_impl();
+    quote! {
+        impl #params #name #args #bounds {
+            /// Construct a sized flat value from an initializer.
+            pub fn new(init: impl ::flatty::Emplacer<Self>) -> ::core::result::Result<Self, ::flatty::Error>
+            where Self: ::flatty::Flat
+            {
+                let mut value = ::core::mem::MaybeUninit::<Self>::uninit();
+                // SAFETY: The entire destination is aligned and writable.
+                // Emplacer initializes a valid Self on success.
+                let storage = unsafe {
+                    ::core::slice::from_raw_parts_mut(value.as_mut_ptr().cast(), ::core::mem::size_of::<Self>())
+                };
+                <Self as ::flatty::FlatLayout>::new_in_place(storage, init)?;
+                ::core::result::Result::Ok(unsafe { value.assume_init() })
+            }
+        }
+    }
+}
+
 pub fn impl_default(ctx: &Context, input: &DeriveInput) -> TokenStream {
     let self_ident = &input.ident;
-    let init_ident = ctx.idents.init.as_ref().unwrap();
+    let init_ident = &ctx.idents.init;
 
     let (self_params, self_args, where_clause) = input.generics.split_for_impl();
 

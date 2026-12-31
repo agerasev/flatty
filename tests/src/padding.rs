@@ -163,3 +163,57 @@ fn vector_round_trip_preserves_capacity_with_trailing_padding() {
     let copied = unsafe { Items::from_uninit_bytes(raw) }.unwrap();
     assert_eq!(copied.as_slice(), [[1, 2, 3]]);
 }
+
+#[test]
+fn padded_enum_initializers_work_in_both_directions_of_nesting() {
+    use flatty::emplacer::from_fn;
+
+    #[flat(tag_type = "u16")]
+    #[allow(dead_code)]
+    enum Event<T> {
+        Empty,
+        Item { index: u8, value: T },
+        Flag(Bool),
+    }
+
+    #[flat]
+    struct Packet {
+        code: u8,
+        event: Event<Padded>,
+    }
+
+    let mut storage = Aligned::new(size_of::<Packet>(), Packet::ALIGN);
+    let packet = Packet::new_in_place(
+        &mut storage,
+        PacketInit {
+            code: 7u8,
+            event: EventInitItem {
+                index: 1u8,
+                value: PaddedInit {
+                    first: Bool::True,
+                    n: 64u16,
+                    last: Bool::False,
+                },
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(packet.event.tag(), EventTag::Item);
+    let EventMut::Item { index, value } = packet.event.as_mut() else {
+        panic!()
+    };
+    *index += 1;
+    value.n += 1;
+    assert!(matches!(packet.event.as_ref(), EventRef::Item { index: 2, value } if value.n == 65));
+    // SAFETY: successful emplacement initializes the tag and all active fields.
+    unsafe { Packet::validate_uninit(&storage) }.unwrap();
+
+    let event = Event::<Padded>::new(EventInitEmpty).unwrap();
+    assert!(matches!(event, Event::Empty));
+    let event = Event::<Padded>::new(EventInitFlag(from_fn::<Bool>(|bytes| {
+        bytes[0] = 1;
+        Ok(())
+    })))
+    .unwrap();
+    assert!(matches!(event, Event::Flag(Bool::True)));
+}
